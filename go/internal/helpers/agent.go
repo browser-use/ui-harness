@@ -32,12 +32,18 @@ var ClientID = sync.OnceValue(func() string {
 	return fmt.Sprintf("pid:%d:%s", os.Getpid(), proc.StartTime(os.Getpid()))
 })
 
-// toolCall is the tool call this process registered with the daemon (0: none).
+// toolCalls are the tool calls this process registered, by daemon name.
 // An MCP server runs one browser tool call at a time.
-var toolCall atomic.Int64
+var toolCalls sync.Map
 
-// SetToolCall tags this process's daemon requests with the running tool call.
-func SetToolCall(id int64) { toolCall.Store(id) }
+// SetToolCall tags this process's requests to daemon name with its running tool call (0: none).
+func SetToolCall(name string, id int64) {
+	if id == 0 {
+		toolCalls.Delete(name)
+	} else {
+		toolCalls.Store(name, id)
+	}
+}
 
 // sessionAgent makes this process the agent: an MCP server is one worker's session.
 var sessionAgent atomic.Bool

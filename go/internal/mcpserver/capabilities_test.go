@@ -87,7 +87,7 @@ func TestRunScriptInterruptsLoop(t *testing.T) {
 	t.Setenv("BH_AGENT_WORKSPACE", t.TempDir())
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := jsrun.RunScript(ctx, `while (true) {}`, nil, os.Stderr, nil); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+	if _, err := jsrun.RunScript(ctx, `while (true) {}`, nil, os.Stderr, nil, nil); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
 		t.Fatalf("expected interrupted script, got %v", err)
 	}
 }

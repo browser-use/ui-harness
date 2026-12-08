@@ -144,7 +144,7 @@ func TestCanceledScriptStopsSendingKeyEvents(t *testing.T) {
 			return helpers.M{"result": helpers.M{}}, nil
 		}}
 	}
-	_, err := RunScript(ctx, `press_key("a"); press_key("b")`, nil, io.Discard, nil)
+	_, err := RunScript(ctx, `press_key("a"); press_key("b")`, nil, io.Discard, nil, nil)
 	if err == nil || requests != 1 {
 		t.Fatalf("requests=%d, error=%v", requests, err)
 	}

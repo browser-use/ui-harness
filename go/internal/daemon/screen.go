@@ -390,10 +390,15 @@ func (d *Daemon) claimTab(ctx context.Context, agent, tid string) error {
 		return ownedError(tid)
 	}
 	if d.cdp != nil {
-		if info, err := d.targetInfo(ctx, tid); err == nil && info.OpenerID != "" {
-			if o := d.ownerOf(info.OpenerID); o != "" && o != agent {
-				return ownedError(tid)
+		info, err := d.targetInfo(ctx, tid)
+		if err != nil {
+			if strings.Contains(err.Error(), "No target with given id") {
+				return nil // a closed tab: the call fails, or recovers, on its own
 			}
+			return fmt.Errorf("check tab %s: %w", tid, err) // without the opener, a popup's owner is unknown
+		}
+		if o := d.ownerOf(info.OpenerID); info.OpenerID != "" && o != "" && o != agent {
+			return ownedError(tid)
 		}
 	}
 	if agent == "" {

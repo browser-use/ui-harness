@@ -80,9 +80,9 @@ func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error
 			return nil, fmt.Errorf("%v", e)
 		}
 		call, _ := m["call"].(float64)
-		helpers.SetToolCall(int64(call))
+		helpers.SetToolCall(name, int64(call))
 		return func() {
-			helpers.SetToolCall(0)
+			helpers.SetToolCall(name, 0)
 			exitCall(name, call)
 		}, nil
 	}

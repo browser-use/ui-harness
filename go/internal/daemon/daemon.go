@@ -199,11 +199,9 @@ func (d *Daemon) pruneClosed(ctx context.Context) error {
 			delete(d.tabNames, n)
 		}
 	}
-	for t := range d.scr.owners {
-		if !open[t] {
-			delete(d.scr.owners, t)
-		}
-	}
+	// Owners are not pruned from this snapshot: a tab created and claimed since it
+	// was taken would lose its owner. They go when a tab is closed through the
+	// daemon or its owner exits.
 	return nil
 }
 
@@ -268,19 +266,25 @@ func (d *Daemon) attachFirstPage(ctx context.Context, replaces string, enableDom
 	var pages []Target
 	// Recovering on local Chrome: the user's other tabs are not ours to take.
 	recoverLocal := replaces != "" && d.cfg.Kind == "local"
+	// The page is reserved until it is adopted, so no worker claims it meanwhile;
+	// it is the daemon's shared tab afterwards.
 	pick := func(f func(Target) bool) {
 		if len(pages) > 0 || recoverLocal {
 			return
 		}
 		for _, t := range targets {
-			if f(t) && d.ownerOf(t.TargetID) == "" { // never another worker's tab
+			if f(t) && d.reserve(t.TargetID) { // never another worker's tab
 				pages = append(pages, t)
+				return
 			}
 		}
 	}
 	pick(isRealPage)
 	pick(isReusableBlank) // fresh browsers (e.g. Browser Use cloud) start on about:blank
 	pick(isReusableNewTab)
+	if len(pages) > 0 {
+		defer d.setOwner(pages[0].TargetID, "")
+	}
 	takeOver := ""
 	if len(pages) == 0 && !recoverLocal && harnessOpenedInspect() {
 		// After permissions are granted the only tab is often chrome://inspect.
@@ -624,7 +628,11 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		var out, kept []event
 		for _, e := range d.events {
 			// Events of another worker's tab stay for that worker.
-			if (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !foreign(e.owner, agent) {
+			owner := e.owner
+			if owner == "" { // recorded before its session was known, such as during the attach
+				owner = d.eventOwnerLocked(e.SessionID, e.Params)
+			}
+			if (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !foreign(owner, agent) {
 				out = append(out, e)
 			} else {
 				kept = append(kept, e) // other sessions' events stay for their own snippets

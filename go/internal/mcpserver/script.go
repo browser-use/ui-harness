@@ -81,7 +81,13 @@ func registerScripts(s *mcp.Server) {
 		}
 		defer exit()
 		var out scriptOutputBuffer
-		value, err := jsrun.RunScript(ctx, input.Code, input.Args, &out, ensureDaemon)
+		enter := func(name string) (func(), error) {
+			if name == ipc.Name() {
+				return func() {}, nil // registered above
+			}
+			return enterScreen(ctx, name, false)
+		}
+		value, err := jsrun.RunScript(ctx, input.Code, input.Args, &out, ensureDaemon, enter)
 		if err != nil {
 			if out.Len() > 0 {
 				err = errors.New(err.Error() + "\nScript output:\n" + out.String())

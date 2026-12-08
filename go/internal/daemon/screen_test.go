@@ -176,6 +176,10 @@ func dialTabs(t *testing.T, d *Daemon) {
 			res := `{}`
 			switch m.Method {
 			case "Target.getTargetInfo":
+				if strings.Contains(string(data), "FLAKY") {
+					_ = ws.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"id":%d,"error":{"code":-32000,"message":"Internal error"}}`, m.ID)))
+					continue
+				}
 				res = `{"targetInfo":{"targetId":"POPUP","type":"page","openerId":"OWNED"}}`
 			case "Target.createTarget":
 				res = `{"targetId":"NEW"}`
@@ -458,5 +462,28 @@ func TestConflictingTargetAndSession(t *testing.T) {
 		"params": map[string]any{"targetId": "TB", "sessionId": "VICTIM"}, "agent": "b"}, "").(map[string]any)
 	if !strings.Contains(fmt.Sprint(r["error"]), "tab_owned") {
 		t.Fatalf("b reached a's session through its own tab: %v", r)
+	}
+}
+
+// An event recorded before its session was mapped is owned once the mapping exists.
+func TestEventBeforeAttachReplyIsOwned(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.setOwner("TB", "b")
+	d.recordEvent("Runtime.consoleAPICalled", json.RawMessage(`{}`), "SB") // before the attach reply
+	d.mu.Lock()
+	d.tabTargets["SB"] = "TB"
+	d.mu.Unlock()
+	out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event)
+	if len(out) != 0 {
+		t.Fatalf("a drained b's early event: %v", out)
+	}
+}
+
+// A tab whose opener cannot be checked is not claimed.
+func TestUncheckedTabIsNotClaimed(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	if err := d.claimTab(t.Context(), "b", "FLAKY"); err == nil || d.ownerOf("FLAKY") != "" {
+		t.Fatalf("claimed a tab whose opener lookup failed: %v owner %q", err, d.ownerOf("FLAKY"))
 	}
 }

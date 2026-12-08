@@ -16,10 +16,11 @@ import (
 )
 
 // RunScript evaluates one caller-supplied script on the UI Harness host.
-// The daemon is opened lazily when the script first uses its default browser.
+// The daemon is opened lazily when the script first uses its default browser;
+// enter, when set, registers the script with each named daemon it uses.
 //
 //nolint:contextcheck // Browser helpers have their own IPC deadlines; the interpreter uses the caller context.
-func RunScript(ctx context.Context, code string, input map[string]any, out io.Writer, connect func() error) (json.RawMessage, error) {
+func RunScript(ctx context.Context, code string, input map[string]any, out io.Writer, connect func() error, enter func(name string) (func(), error)) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -27,7 +28,12 @@ func RunScript(ctx context.Context, code string, input map[string]any, out io.Wr
 		input = map[string]any{}
 	}
 	r := newRunner(out)
-	r.ctx, r.connect = ctx, connect
+	r.ctx, r.connect, r.enter = ctx, connect, enter
+	defer func() {
+		for _, exit := range r.exits {
+			exit()
+		}
+	}()
 	r.bindBrowserContext(r.h)
 	stop := context.AfterFunc(ctx, func() { r.rt.Interrupt(ctx.Err()) })
 	defer stop()

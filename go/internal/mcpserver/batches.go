@@ -120,6 +120,7 @@ func (b batches) page(input batchInput, fetch func() (any, error)) (batchPage, e
 
 func registerBatchTools(s *mcp.Server) {
 	events := batches{}
+	eventDaemons := map[string]string{} // batch_id -> the daemon its events came from
 	cleanup := batches{}
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "browser_drain_events", OutputSchema: batchOutputSchema, Description: "Drain buffered CDP events. With tab, drain only that tab's session. Use batch_id to read additional pages from the same drain.",
@@ -139,6 +140,9 @@ func registerBatchTools(s *mcp.Server) {
 		if name == "" {
 			name = ipc.Name()
 		}
+		if from, ok := eventDaemons[input.BatchID]; input.BatchID != "" && ok && from != name {
+			return nil, batchPage{}, fmt.Errorf("batch_id %s holds events of browser %q; pass that browser", input.BatchID, from)
+		}
 		exit, err := enterScreen(ctx, name, false) // it consumes events, so not a re-check read
 		if err != nil {
 			return nil, batchPage{}, err
@@ -152,6 +156,14 @@ func registerBatchTools(s *mcp.Server) {
 			return runSnippet(`const h = a.browser ? on(a.browser) : globalThis;
 				h.drain_events(a.tab ? {tab:a.tab, tab_only:true} : {})`, args)
 		})
+		for id := range eventDaemons {
+			if _, ok := events[id]; !ok {
+				delete(eventDaemons, id)
+			}
+		}
+		if page.BatchID != "" {
+			eventDaemons[page.BatchID] = name
+		}
 		return nil, page, err
 	})
 	mcp.AddTool(s, &mcp.Tool{

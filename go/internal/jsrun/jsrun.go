@@ -28,6 +28,8 @@ var (
 type runner struct {
 	ctx       context.Context
 	connect   func() error
+	enter     func(name string) (func(), error) // registers the script with a named daemon it uses
+	exits     []func()
 	rt        *goja.Runtime
 	h         *helpers.H
 	out       io.Writer
@@ -523,6 +525,13 @@ func (r *runner) on(name string) (*goja.Object, error) {
 	}
 	if err := requireDaemon(name); err != nil {
 		return nil, err
+	}
+	if r.enter != nil {
+		exit, err := r.enter(name)
+		if err != nil {
+			return nil, err
+		}
+		r.exits = append(r.exits, exit)
 	}
 	obj := r.rt.NewObject()
 	h := newHelpers(name)
