@@ -38,15 +38,16 @@ type toolCall struct {
 }
 
 type screen struct {
-	holder  string // client holding the lease, or waiting for it while calls drain
-	granted bool
-	until   time.Time
-	ttl     time.Duration // renewed by each of the holder's calls
-	calls   map[int64]toolCall
-	next    int64
-	gen     int
-	seen    map[string]int    // client -> account generation it last confirmed
-	owners  map[string]string // targetId -> owning agent
+	holder   string // client holding the lease, or waiting for it while calls drain
+	granted  bool
+	until    time.Time
+	ttl      time.Duration // renewed by each of the holder's calls
+	calls    map[int64]toolCall
+	next     int64
+	gen      int
+	seen     map[string]int    // client -> account generation it last confirmed
+	owners   map[string]string // targetId -> owning agent
+	creating int               // Target.createTarget calls awaiting their reply
 }
 
 // alive is false only for a "pid:" identity whose process has exited (or whose PID was reused).
@@ -349,7 +350,9 @@ func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) (owner st
 	if p.TargetID == "" {
 		p.TargetID = p.TargetInfo.TargetID
 	}
-	return d.scr.owners[p.TargetID], true
+	o := d.scr.owners[p.TargetID]
+	// A tab may be named before the reply that gives it to its creator.
+	return o, o != "" || p.TargetID == "" || d.scr.creating == 0
 }
 
 // foreign is whether something owned by owner belongs to another live worker than agent.

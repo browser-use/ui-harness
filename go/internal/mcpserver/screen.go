@@ -186,6 +186,10 @@ func unreachable(err error) bool {
 	return errors.As(err, &op) && op.Op == "dial" || errors.Is(err, fs.ErrNotExist)
 }
 
+type ackInput struct {
+	Browser string `json:"browser,omitempty" jsonschema:"Named daemon whose account change you re-checked. Omit for the default daemon."`
+}
+
 type leaseInput struct {
 	Action         string   `json:"action" jsonschema:"acquire or release"`
 	Seconds        *float64 `json:"seconds,omitempty" jsonschema:"acquire: seconds the lease lasts after your last call. Default 120, maximum 600."`
@@ -247,11 +251,15 @@ func registerScreenTools(s *mcp.Server) {
 		Description: "Confirm you re-checked which account your tabs are signed in to after another worker signed in or switched accounts. " +
 			"Until you do, only browser_page_info, browser_screenshot, browser_current_tab and browser_list_tabs work; other browser calls fail with account_changed.",
 		OutputSchema: objectSchema,
-	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
-		if err := ensureDaemon(); err != nil {
-			return nil, nil, err
+	}, func(_ context.Context, _ *mcp.CallToolRequest, input ackInput) (*mcp.CallToolResult, map[string]any, error) {
+		name := input.Browser
+		if name == "" {
+			if err := ensureDaemon(); err != nil {
+				return nil, nil, err
+			}
+			name = ipc.Name()
 		}
-		m, err := screenCall(ipc.Name(), map[string]any{"meta": "account_ack"})
+		m, err := screenCall(name, map[string]any{"meta": "account_ack"})
 		if err != nil {
 			return nil, nil, err
 		}

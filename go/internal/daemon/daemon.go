@@ -925,6 +925,16 @@ func (d *Daemon) relay(ctx context.Context, req map[string]any, agent string) ma
 	if p, _ := params.(map[string]any); method == "Page.captureScreenshot" || method == "Input.dispatchMouseEvent" && p["type"] == "mouseWheel" {
 		d.foreground(ctx, sid)
 	}
+	if method == "Target.createTarget" {
+		d.mu.Lock()
+		d.scr.creating++
+		d.mu.Unlock()
+		defer func() { // after the owner is set below
+			d.mu.Lock()
+			d.scr.creating--
+			d.mu.Unlock()
+		}()
+	}
 	res, dialog, err := d.sendWatchingDialog(ctx, method, params, sid)
 	if dialog != nil {
 		return dialog

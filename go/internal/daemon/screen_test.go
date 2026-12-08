@@ -490,3 +490,21 @@ func TestUncheckedTabIsNotClaimed(t *testing.T) {
 		t.Fatalf("claimed a tab whose opener lookup failed: %v owner %q", err, d.ownerOf("FLAKY"))
 	}
 }
+
+// A target event that arrives before its creation reply goes to its creator, not to whoever drains first.
+func TestTargetEventBeforeCreateReply(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.scr.creating = 1 // b's createTarget is in flight
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"NEWTAB","url":"https://b.example/secret"}}`), "")
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
+		t.Fatalf("a drained b's tab event before its creation reply: %v", out)
+	}
+	d.setOwner("NEWTAB", "b")
+	d.scr.creating = 0
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
+		t.Fatalf("a drained b's tab event: %v", out)
+	}
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "b"}, "").(map[string]any)["events"].([]event); len(out) != 1 {
+		t.Fatalf("b's own tab event: %v", out)
+	}
+}
