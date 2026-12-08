@@ -948,8 +948,8 @@ func (d *Daemon) relay(ctx context.Context, req map[string]any, agent string) ma
 			if json.Unmarshal(res, &r) == nil {
 				d.setOwner(r.TargetID, agent)
 			}
-		case "Target.closeTarget":
-			d.setOwner(tid, "")
+		// A closed tab keeps its owner: its events may still wait in the buffer,
+		// and Chrome never reuses a target id.
 		case "Target.attachToTarget": // a session the daemon must know to check later calls on it
 			var r struct {
 				SessionID string `json:"sessionId"`

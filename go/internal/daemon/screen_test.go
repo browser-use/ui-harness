@@ -508,3 +508,21 @@ func TestTargetEventBeforeCreateReply(t *testing.T) {
 		t.Fatalf("b's own tab event: %v", out)
 	}
 }
+
+// Target events of a popup, or of a tab already closed, still go only to their worker.
+func TestTargetEventsStayWithTheirWorker(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	d.setOwner("BTAB", "b")
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"POP","openerId":"BTAB","url":"https://b.example/popup"}}`), "")
+	d.scr.creating = 1
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"MADE","url":"https://b.example/made"}}`), "")
+	d.setOwner("MADE", "b")
+	d.scr.creating = 0
+	if r := d.Handle(t.Context(), map[string]any{"method": "Target.closeTarget", "params": map[string]any{"targetId": "MADE"}, "agent": "b"}, "").(map[string]any); r["error"] != nil {
+		t.Fatal(r)
+	}
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
+		t.Fatalf("a drained b's target events: %v", out)
+	}
+}

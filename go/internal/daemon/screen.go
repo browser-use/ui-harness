@@ -337,6 +337,7 @@ func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) (owner st
 		TargetID   string `json:"targetId"`
 		TargetInfo struct {
 			TargetID string `json:"targetId"`
+			OpenerID string `json:"openerId"`
 		} `json:"targetInfo"`
 	}
 	if json.Unmarshal(params, &p) != nil {
@@ -351,6 +352,9 @@ func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) (owner st
 		p.TargetID = p.TargetInfo.TargetID
 	}
 	o := d.scr.owners[p.TargetID]
+	if o == "" && p.TargetInfo.OpenerID != "" { // a popup belongs to its opener's owner
+		o = d.scr.owners[p.TargetInfo.OpenerID]
+	}
 	// A tab may be named before the reply that gives it to its creator.
 	return o, o != "" || p.TargetID == "" || d.scr.creating == 0
 }
