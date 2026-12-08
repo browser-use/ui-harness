@@ -59,7 +59,14 @@ type H struct {
 
 func New(name string) *H {
 	h := &H{Name: name}
+	agent := AgentID()
 	h.Send = func(req M, timeout time.Duration) (M, error) {
+		// The daemon checks every request against the screen lease and tab owners.
+		req = maps.Clone(req)
+		req["client"], req["agent"] = ClientID(), agent
+		if call, ok := toolCalls.Load(name); ok {
+			req["tool_call"] = call
+		}
 		m, err := ipc.Call(name, timeout, req)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			label := req["method"]
@@ -416,7 +423,7 @@ func (h *H) gotoOn(url, session string) (M, error) {
 
 // PageInfo is viewport, scroll and page size; or the open native dialog, which freezes the page.
 func (h *H) PageInfo() (M, error) {
-	m, err := h.send(M{"meta": "pending_dialog"}, callTimeout)
+	m, err := h.send(M{"meta": "pending_dialog", "session_id": h.session}, callTimeout)
 	if err != nil {
 		return nil, err
 	}

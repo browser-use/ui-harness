@@ -19,6 +19,8 @@ import (
 	"github.com/browser-use/ui-harness/go/internal/admin"
 	"github.com/browser-use/ui-harness/go/internal/assets"
 	"github.com/browser-use/ui-harness/go/internal/computeruse"
+	"github.com/browser-use/ui-harness/go/internal/helpers"
+	"github.com/browser-use/ui-harness/go/internal/ipc"
 	"github.com/browser-use/ui-harness/go/internal/jsrun"
 	"github.com/browser-use/ui-harness/go/internal/telemetry"
 )
@@ -109,6 +111,15 @@ func (t tool) usesBrowser() bool {
 	default:
 		return true
 	}
+}
+
+// readOnly tools only look, so a worker can use them to re-check its account.
+func (t tool) readOnly() bool {
+	switch t.name {
+	case "browser_page_info", "browser_screenshot", "browser_current_tab", "browser_list_tabs":
+		return true
+	}
+	return false
 }
 
 func (t tool) usesTab() bool {
@@ -252,6 +263,15 @@ func handler(t tool) mcp.ToolHandler {
 					return toolError(err)
 				}
 			}
+			name := target.Browser
+			if name == "" {
+				name = ipc.Name()
+			}
+			exit, err := enterScreen(ctx, name, t.readOnly())
+			if err != nil {
+				return toolError(err)
+			}
+			defer exit()
 		}
 		code := t.body
 		if strings.HasPrefix(code, "pageList(") {
@@ -297,7 +317,7 @@ func handler(t tool) mcp.ToolHandler {
 	}
 }
 
-const instructions = "Use browser_* tools for webpages and browser tabs. For native macOS app windows, use computer_* tools when available. Identify the target app and inspect its state before acting. Use indices and coordinates from the latest observation, then verify the result. For a missing desktop permission, report the denied permission. Browser array and scalar results appear under value. Use a tab ID or name to target a specific tab and browser to select a named daemon. Call ui_harness_guide before first use."
+const instructions = "Use browser_* tools for webpages and browser tabs. For native macOS app windows, use computer_* tools when available. Identify the target app and inspect its state before acting. Use indices and coordinates from the latest observation, then verify the result. For a missing desktop permission, report the denied permission. Browser array and scalar results appear under value. Use a tab ID or name to target a specific tab and browser to select a named daemon. Each MCP session is one worker that drives only its own tabs; open one with browser_new_tab. Desktop tools hold the screen alone (screen_lease), and other workers' browser calls wait meanwhile. Call ui_harness_guide before first use."
 
 func newServer(version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "ui_harness", Version: version},
@@ -315,6 +335,7 @@ func newServer(version string) *mcp.Server {
 	}
 	registerScripts(s)
 	registerBatchTools(s)
+	registerScreenTools(s)
 	registerReports(s)
 	return s
 }
@@ -324,6 +345,12 @@ func Run(version, computerCommand string) int {
 	out := os.Stdout
 	// Anything else that prints (daemon setup guidance) goes to stderr.
 	os.Stdout = os.Stderr
+	helpers.UseSessionAgent() // each MCP session is one worker, with its own tabs
+	defer func() {
+		if ipc.Ping(ipc.Name(), time.Second) {
+			releaseScreen(ipc.Name())
+		}
+	}()
 	ctx := context.Background()
 	server := newServer(version)
 	session := telemetry.NewSession()
@@ -334,7 +361,7 @@ func Run(version, computerCommand string) int {
 		setup, cancel := context.WithTimeout(ctx, 20*time.Second)
 		backend, err := computeruse.Connect(setup, computerCommand)
 		if err == nil {
-			if err = backend.Register(setup, server); err != nil {
+			if err = backend.Register(setup, server, desktopGate); err != nil {
 				_ = backend.Close()
 			} else {
 				defer func() { _ = backend.Close() }()

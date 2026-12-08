@@ -51,9 +51,9 @@ func TestRequestEndsWhenClientDisconnects(t *testing.T) {
 func TestNetworkDrainKeepsOtherEvents(t *testing.T) {
 	tab, other := "tab", "other"
 	d := &Daemon{events: []event{
-		{Method: "Runtime.consoleAPICalled", SessionID: &tab},
-		{Method: "Network.loadingFinished", SessionID: &tab},
-		{Method: "Network.loadingFailed", SessionID: &other},
+		{Method: "Runtime.consoleAPICalled", SessionID: &tab, known: true},
+		{Method: "Network.loadingFinished", SessionID: &tab, known: true},
+		{Method: "Network.loadingFailed", SessionID: &other, known: true},
 	}}
 	network := d.Handle(t.Context(), map[string]any{
 		"meta": "drain_events", "session_id": tab, "method_prefix": "Network.",

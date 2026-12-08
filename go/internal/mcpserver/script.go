@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/browser-use/ui-harness/go/internal/ipc"
 	"github.com/browser-use/ui-harness/go/internal/jsrun"
 )
 
@@ -74,8 +75,19 @@ func registerScripts(s *mcp.Server) {
 		defer callMu.Unlock()
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds*float64(time.Second)))
 		defer cancel()
+		exit, err := enterScreen(ctx, ipc.Name(), false)
+		if err != nil {
+			return nil, scriptOutput{}, err
+		}
+		defer exit()
 		var out scriptOutputBuffer
-		value, err := jsrun.RunScript(ctx, input.Code, input.Args, &out, ensureDaemon)
+		enter := func(name string) (func(), error) {
+			if name == ipc.Name() {
+				return func() {}, nil // registered above
+			}
+			return enterScreen(ctx, name, false)
+		}
+		value, err := jsrun.RunScript(ctx, input.Code, input.Args, &out, ensureDaemon, enter)
 		if err != nil {
 			if out.Len() > 0 {
 				err = errors.New(err.Error() + "\nScript output:\n" + out.String())

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/browser-use/ui-harness/go/internal/proc"
 )
@@ -24,6 +26,31 @@ func AgentID() string {
 	return id
 }
 
+// ClientID names this process to the daemon: the screen lease and tool calls
+// belong to it, and end when it exits. The start time guards against PID reuse.
+var ClientID = sync.OnceValue(func() string {
+	return fmt.Sprintf("pid:%d:%s", os.Getpid(), proc.StartTime(os.Getpid()))
+})
+
+// toolCalls are the tool calls this process registered, by daemon name.
+// An MCP server runs one browser tool call at a time.
+var toolCalls sync.Map
+
+// SetToolCall tags this process's requests to daemon name with its running tool call (0: none).
+func SetToolCall(name string, id int64) {
+	if id == 0 {
+		toolCalls.Delete(name)
+	} else {
+		toolCalls.Store(name, id)
+	}
+}
+
+// sessionAgent makes this process the agent: an MCP server is one worker's session.
+var sessionAgent atomic.Bool
+
+// UseSessionAgent makes this process (one MCP session) the agent, unless BH_AGENT_ID names one.
+func UseSessionAgent() { sessionAgent.Store(true) }
+
 // AgentIdentity is AgentID plus the agent process's name, when it was detected.
 func AgentIdentity() (id, name string) {
 	if v := strings.TrimSpace(os.Getenv("BH_AGENT_ID")); v != "" {
@@ -31,6 +58,9 @@ func AgentIdentity() (id, name string) {
 			return "", ""
 		}
 		return "id:" + v, ""
+	}
+	if sessionAgent.Load() {
+		return ClientID(), ""
 	}
 	pid := os.Getppid()
 	for i := 0; i < 32 && pid > 1; i++ { // deep enough for nested shells and wrappers

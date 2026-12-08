@@ -141,6 +141,9 @@ func (c *Client) readLoop(ctx context.Context) {
 // Done closes when the websocket is gone.
 func (c *Client) Done() <-chan struct{} { return c.done }
 
+// writeTimeout bounds sending one message on a stuck socket.
+const writeTimeout = 10 * time.Second
+
 // Send issues one CDP call and waits for its reply, honouring ctx.
 func (c *Client) Send(ctx context.Context, method string, params any, sessionID string) (json.RawMessage, error) {
 	if params == nil {
@@ -166,7 +169,11 @@ func (c *Client) Send(ctx context.Context, method string, params any, sessionID 
 	}
 	b, err := json.Marshal(msg)
 	if err == nil {
-		err = c.ws.Write(ctx, websocket.MessageText, b)
+		// A write cut short by ctx closes the whole websocket, so only a stuck socket may end it;
+		// ctx bounds the wait for the reply below.
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+		err = c.ws.Write(wctx, websocket.MessageText, b)
+		cancel()
 	}
 	if err != nil {
 		c.forget(id)

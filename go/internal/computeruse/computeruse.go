@@ -3,6 +3,7 @@ package computeruse
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -64,13 +65,17 @@ func command(configured string) (string, []string, error) {
 
 func (b *Backend) Close() error { return b.session.Close() }
 
+// Gate runs before each desktop tool call; an error refuses the call, and
+// done runs when the call ends.
+type Gate func(ctx context.Context, tool string, readOnly bool, args json.RawMessage) (done func(), err error)
+
 // Register forwards the native helper's schemas and results over the existing
 // server connection. Reuse its session so observations and element IDs agree.
-func (b *Backend) Register(ctx context.Context, server *mcp.Server) error {
-	return register(ctx, server, b.session)
+func (b *Backend) Register(ctx context.Context, server *mcp.Server, gate Gate) error {
+	return register(ctx, server, b.session, gate)
 }
 
-func register(ctx context.Context, server *mcp.Server, session *mcp.ClientSession) error {
+func register(ctx context.Context, server *mcp.Server, session *mcp.ClientSession, gate Gate) error {
 	var catalog []mcp.Tool
 	for native, err := range session.Tools(ctx, nil) {
 		if err != nil {
@@ -89,11 +94,20 @@ func register(ctx context.Context, server *mcp.Server, session *mcp.ClientSessio
 	}
 	for _, tool := range catalog {
 		name := tool.Name[len("computer_"):]
+		readOnly := false
 		switch name {
 		case "list_apps", "list_windows", "inspect_window", "screenshot", "screenshot_screen":
 			tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
+			readOnly = true
 		}
 		server.AddTool(&tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if gate != nil {
+				done, err := gate(ctx, tool.Name, readOnly, request.Params.Arguments)
+				if err != nil {
+					return helperToolError(err)
+				}
+				defer done()
+			}
 			result, err := session.CallTool(ctx, &mcp.CallToolParams{
 				Name:      name,
 				Arguments: request.Params.Arguments,
