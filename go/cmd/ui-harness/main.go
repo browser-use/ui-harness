@@ -1,0 +1,44 @@
+// Command ui-harness hosts the MCP server, daemon and operator commands.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/browser-use/ui-harness/go/internal/cli"
+	"github.com/browser-use/ui-harness/go/internal/computeruse"
+	"github.com/browser-use/ui-harness/go/internal/ipc"
+	"github.com/browser-use/ui-harness/go/internal/mcpserver"
+	"github.com/browser-use/ui-harness/go/internal/paths"
+	"github.com/browser-use/ui-harness/go/internal/telemetry"
+	"github.com/browser-use/ui-harness/go/internal/version"
+)
+
+func main() {
+	// Only the MCP host may configure an executable. The agent workspace's
+	// .env is editable by browser agents.
+	computerCommand := os.Getenv(computeruse.CommandEnv)
+	paths.LoadEnv()
+	if n := os.Getenv("BU_NAME"); n != "" {
+		if err := ipc.Check(n); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	cmd, args := "", os.Args[1:]
+	if len(args) > 0 {
+		cmd = args[0]
+	}
+	// Commands starting with "__" are internal: the binary re-executes itself with them.
+	switch cmd {
+	case "__daemon":
+		os.Exit(runDaemon())
+	case "__telemetry-send":
+		os.Exit(telemetry.RunSender())
+	case "__mac-tools-stdio":
+		os.Exit(computeruse.RunRelay(args[1:]))
+	case "mcp":
+		os.Exit(mcpserver.Run(version.Version, computerCommand))
+	}
+	os.Exit(cli.Main(args))
+}

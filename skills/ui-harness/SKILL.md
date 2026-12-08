@@ -1,0 +1,1 @@
+../../go/internal/assets/SKILL.md

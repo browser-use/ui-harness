@@ -1,0 +1,25 @@
+{
+  "name": "ui-harness",
+  "description": "Install ui-harness directly from this repo.",
+  "owner": {
+    "name": "Browser Use",
+    "url": "https://browser-use.com"
+  },
+  "plugins": [
+    {
+      "name": "ui-harness",
+      "description": "UI Harness connects agents to browser tabs and optional native macOS app controls through MCP.",
+      "category": "automation",
+      "source": ".",
+      "homepage": "https://browser-use.com",
+      "keywords": [
+        "browser",
+        "automation",
+        "cdp",
+        "chrome",
+        "scraping",
+        "screenshot"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,130 @@
+// Package computeruse connects to the signed native macOS desktop helper.
+package computeruse
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const CommandEnv = "BH_COMPUTER_USE_COMMAND"
+
+type Backend struct {
+	session *mcp.ClientSession
+}
+
+func Connect(ctx context.Context, executable string) (*Backend, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, fmt.Errorf("%s requires a logged-in macOS session", CommandEnv)
+	}
+	name, args, err := command(executable)
+	if err != nil {
+		return nil, err
+	}
+	// The transport owns the child after discovery; its setup deadline must
+	// not terminate a healthy backend. After SIGTERM the relay gets 5 s to boot
+	// out its launchd job (2 s ExitTimeOut) before the transport kills it.
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...) //nolint:gosec // Explicitly configured by the MCP host.
+	cmd.Stderr = os.Stderr
+	client := mcp.NewClient(&mcp.Implementation{Name: "ui-harness"}, nil)
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: 5 * time.Second}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("connect to macOS Computer Use: %w", err)
+	}
+	return &Backend{session: session}, nil
+}
+
+// command is how to start the helper: for the helper app, this binary's own relay
+// (__mac-tools-stdio) into the GUI session; any other absolute path runs as given.
+func command(configured string) (string, []string, error) {
+	if !filepath.IsAbs(configured) {
+		return "", nil, fmt.Errorf("%s must be an absolute path to UI Harness Mac Tools.app", CommandEnv)
+	}
+	if strings.HasSuffix(strings.TrimRight(configured, "/"), ".app") {
+		self, err := os.Executable()
+		if err != nil {
+			return "", nil, err
+		}
+		return self, []string{"__mac-tools-stdio", configured}, nil
+	}
+	if filepath.Base(configured) == "mac-tools-stdio" {
+		if _, err := os.Stat(configured); err != nil {
+			return "", nil, fmt.Errorf("%s points at the removed mac-tools-stdio launcher; set it to the absolute path of UI Harness Mac Tools.app", CommandEnv)
+		}
+	}
+	return configured, nil, nil
+}
+
+func (b *Backend) Close() error { return b.session.Close() }
+
+// Register forwards the native helper's schemas and results over the existing
+// server connection. Reuse its session so observations and element IDs agree.
+func (b *Backend) Register(ctx context.Context, server *mcp.Server) error {
+	return register(ctx, server, b.session)
+}
+
+func register(ctx context.Context, server *mcp.Server, session *mcp.ClientSession) error {
+	var catalog []mcp.Tool
+	for native, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			return fmt.Errorf("discover macOS Computer Use tools: %w", err)
+		}
+		catalog = append(catalog, *native)
+	}
+	if len(catalog) == 0 {
+		return fmt.Errorf("macOS Computer Use helper advertised no tools")
+	}
+	for i := range catalog {
+		catalog[i].Name = "computer_" + catalog[i].Name
+	}
+	if err := validateCatalog(catalog); err != nil {
+		return err
+	}
+	for _, tool := range catalog {
+		name := tool.Name[len("computer_"):]
+		switch name {
+		case "list_apps", "list_windows", "inspect_window", "screenshot", "screenshot_screen":
+			tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
+		}
+		server.AddTool(&tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Name:      name,
+				Arguments: request.Params.Arguments,
+			})
+			if err != nil {
+				return helperToolError(err)
+			}
+			return result, nil
+		})
+	}
+	return nil
+}
+
+func helperToolError(err error) (*mcp.CallToolResult, error) {
+	return &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: "macOS Computer Use: " + err.Error()}},
+	}, nil
+}
+
+// AddTool panics on invalid schemas or protocol hints. Validate the complete
+// external catalog on a disposable server before registering any live tools.
+func validateCatalog(catalog []mcp.Tool) (err error) {
+	defer func() {
+		if invalid := recover(); invalid != nil {
+			err = fmt.Errorf("invalid macOS Computer Use catalog: %v", invalid)
+		}
+	}()
+	probe := mcp.NewServer(&mcp.Implementation{Name: "computer-use-validation"}, nil)
+	for i := range catalog {
+		probe.AddTool(&catalog[i], nil)
+	}
+	return nil
+}

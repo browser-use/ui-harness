@@ -1,0 +1,8 @@
+*.log
+.env
+# Local harness state may contain credentials and recordings.
+/.*-harness-dev/
+dist/
+.idea/
+.claude/
+/bin/

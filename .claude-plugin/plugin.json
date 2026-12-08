@@ -1,0 +1,21 @@
+{
+  "name": "ui-harness",
+  "version": "0.1.0",
+  "description": "UI Harness connects agents to browser tabs and optional native macOS app controls through MCP.",
+  "author": {
+    "name": "Browser Use",
+    "url": "https://browser-use.com"
+  },
+  "homepage": "https://browser-use.com",
+  "license": "MIT",
+  "keywords": [
+    "browser",
+    "automation",
+    "cdp",
+    "chrome",
+    "scraping",
+    "screenshot",
+    "browser-use",
+    "ui-harness"
+  ]
+}
