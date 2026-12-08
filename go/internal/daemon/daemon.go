@@ -36,6 +36,7 @@ type Target struct {
 	Type     string `json:"type"`
 	URL      string `json:"url"`
 	Title    string `json:"title"`
+	OpenerID string `json:"openerId"`
 }
 
 func isRealPage(t Target) bool { return t.Type == "page" && !tabs.Internal(t.URL) }
@@ -83,25 +84,28 @@ type Daemon struct {
 	logf func(string)
 	cdp  *cdp.Client
 
-	mu         sync.Mutex // guards the plain fields below
-	session    string
-	targetID   string
-	dedicated  string
-	tabs       map[string]string // targetId -> cached flat session
-	tabTargets map[string]string // session -> targetId
-	tabNames   map[string]string // agent-chosen name -> targetId
-	claimed    map[string]bool   // blank tabs new_tab already reused; each goes to one caller
-	agentTabs  map[string]string // agent -> its own current tab
-	attachMu   sync.Mutex        // one attach per tab at a time, so the cache never holds two sessions
-	events     []event
-	dialog     json.RawMessage
-	shutting   bool
-	replaces   map[string]string
-	replOrder  []string
-	recoveries map[*recovery]struct{}
-	recoveryWG sync.WaitGroup
-	stopOnce   sync.Once
-	stop       chan struct{}
+	mu          sync.Mutex // guards the plain fields below
+	session     string
+	targetID    string
+	dedicated   string
+	tabs        map[string]string // targetId -> cached flat session
+	tabTargets  map[string]string // session -> targetId
+	tabNames    map[string]string // agent-chosen name -> targetId
+	claimed     map[string]bool   // blank tabs new_tab already reused; each goes to one caller
+	agentTabs   map[string]string // agent -> its own current tab
+	attachMu    sync.Mutex        // one attach per tab at a time, so the cache never holds two sessions
+	events      []event
+	dialog      json.RawMessage
+	dialogSID   string                          // session of the open dialog
+	dialogWatch map[chan json.RawMessage]string // relayed calls waiting on a session, by channel
+	scr         screen
+	shutting    bool
+	replaces    map[string]string
+	replOrder   []string
+	recoveries  map[*recovery]struct{}
+	recoveryWG  sync.WaitGroup
+	stopOnce    sync.Once
+	stop        chan struct{}
 
 	sessionState  chan struct{} // held across CDP calls
 	dedicatedLock chan struct{}
@@ -195,6 +199,11 @@ func (d *Daemon) pruneClosed(ctx context.Context) error {
 			delete(d.tabNames, n)
 		}
 	}
+	for t := range d.scr.owners {
+		if !open[t] {
+			delete(d.scr.owners, t)
+		}
+	}
 	return nil
 }
 
@@ -264,7 +273,7 @@ func (d *Daemon) attachFirstPage(ctx context.Context, replaces string, enableDom
 			return
 		}
 		for _, t := range targets {
-			if f(t) {
+			if f(t) && d.ownerOf(t.TargetID) == "" { // never another worker's tab
 				pages = append(pages, t)
 			}
 		}
@@ -355,7 +364,8 @@ func (d *Daemon) closeInspectTabs(ctx context.Context, targets []Target) {
 	own := d.targetID
 	d.mu.Unlock()
 	for _, t := range targets {
-		if t.TargetID != own && isInspectTab(t) {
+		// Another worker's tab is never swept, even when it shows chrome://inspect.
+		if t.TargetID != own && isInspectTab(t) && d.ownerOf(t.TargetID) == "" {
 			if _, err := d.send(ctx, "Target.closeTarget", map[string]any{"targetId": t.TargetID}, ""); err != nil {
 				d.logf(fmt.Sprintf("close inspect tab %s: %v", t.TargetID, err))
 			} else {
@@ -442,11 +452,22 @@ func (d *Daemon) recordEvent(method string, params json.RawMessage, sid string) 
 				delete(d.tabs, tid)
 			}
 			delete(d.tabTargets, v.SessionID)
+			if v.SessionID == d.dialogSID {
+				d.dialog, d.dialogSID = nil, ""
+			}
 		}
 	case "Page.javascriptDialogOpening":
-		d.dialog = params
+		d.dialog, d.dialogSID = params, sid
+		for ch, watched := range d.dialogWatch {
+			if watched == sid {
+				select {
+				case ch <- params:
+				default:
+				}
+			}
+		}
 	case "Page.javascriptDialogClosed":
-		d.dialog = nil
+		d.dialog, d.dialogSID = nil, ""
 	case "Page.loadEventFired", "Page.domContentEventFired":
 		markSession = d.session
 	}
@@ -578,7 +599,18 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		return map[string]any{"error": "unauthorized"}
 	}
 	meta, _ := req["meta"].(string)
+	client, _ := req["client"].(string)
+	agent, _ := req["agent"].(string)
+	// While another worker holds the screen, nothing but reads reaches the browser.
+	if method, _ := req["method"].(string); meta == "set_session" || meta == "attach" ||
+		meta == "" && method != "Target.getTargets" && method != "Target.getTargetInfo" {
+		if refused := d.leaseGate(client); refused != nil {
+			return refused
+		}
+	}
 	switch meta {
+	case "screen_enter", "screen_exit", "screen_acquire", "screen_release", "screen_status", "account_changed", "account_ack":
+		return d.handleScreen(meta, req)
 	case "ping":
 		return map[string]any{"pong": true, "pid": os.Getpid(), "browser_kind": d.cfg.Kind}
 	case "drain_events":
@@ -663,6 +695,11 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		}
 		return out
 	case "set_session":
+		if t, _ := req["target_id"].(string); t != "" {
+			if err := d.claimTab(ctx, agent, t); err != nil {
+				return map[string]any{"error": err.Error()}
+			}
+		}
 		lock(d.sessionState)
 		d.mu.Lock()
 		d.session, _ = req["session_id"].(string)
@@ -681,6 +718,9 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		if tid == "" {
 			return map[string]any{"error": "attach needs a target_id"}
 		}
+		if err := d.claimTab(ctx, agent, tid); err != nil {
+			return map[string]any{"error": err.Error()}
+		}
 		sid, err := d.attachTab(ctx, tid)
 		if err != nil {
 			return map[string]any{"error": err.Error()}
@@ -689,6 +729,9 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 	case "agent_tab":
 		agent, _ := req["agent"].(string)
 		if set, ok := req["set"].(string); ok {
+			if err := d.claimTab(ctx, agent, set); err != nil {
+				return map[string]any{"error": err.Error()}
+			}
 			d.mu.Lock()
 			if set == "" {
 				delete(d.agentTabs, agent)
@@ -718,8 +761,9 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		if prune {
 			_ = d.pruneClosed(ctx) // best effort: a failed prune only delays forgetting closed tabs
 		}
+		owner := d.ownerOf(tid)
 		d.mu.Lock()
-		ok := tid != "" && !d.claimed[tid]
+		ok := tid != "" && !d.claimed[tid] && (owner == "" || owner == agent)
 		d.claimed[tid] = true
 		d.mu.Unlock()
 		return map[string]any{"ok": ok}
@@ -761,7 +805,7 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 	case "record_observe", "record_start", "record_stop", "record_dir":
 		return d.handleRecord(ctx, meta, req)
 	}
-	return d.relay(ctx, req)
+	return d.relay(ctx, req, agent)
 }
 
 func nullable(s string) any {
@@ -817,7 +861,7 @@ func (d *Daemon) foreground(ctx context.Context, sid string) {
 	_, _ = d.send(actx, "Target.activateTarget", map[string]any{"targetId": tid}, "")
 }
 
-func (d *Daemon) relay(ctx context.Context, req map[string]any) map[string]any {
+func (d *Daemon) relay(ctx context.Context, req map[string]any, agent string) map[string]any {
 	method, _ := req["method"].(string)
 	if method == "" {
 		return map[string]any{"error": "request needs a method or meta"}
@@ -838,12 +882,30 @@ func (d *Daemon) relay(ctx context.Context, req map[string]any) map[string]any {
 			sid = cur
 		}
 	}
+	tid := d.targetOf(method, params, sid)
+	if err := d.claimTab(ctx, agent, tid); err != nil {
+		return map[string]any{"error": err.Error()}
+	}
 	// Both wait for a compositor frame, which a hidden headless tab never produces.
 	if p, _ := params.(map[string]any); method == "Page.captureScreenshot" || method == "Input.dispatchMouseEvent" && p["type"] == "mouseWheel" {
 		d.foreground(ctx, sid)
 	}
-	res, err := d.send(ctx, method, params, sid)
+	res, dialog, err := d.sendWatchingDialog(ctx, method, params, sid)
+	if dialog != nil {
+		return dialog
+	}
 	if err == nil {
+		switch method {
+		case "Target.createTarget":
+			var r struct {
+				TargetID string `json:"targetId"`
+			}
+			if json.Unmarshal(res, &r) == nil {
+				d.setOwner(r.TargetID, agent)
+			}
+		case "Target.closeTarget":
+			d.setOwner(tid, "")
+		}
 		return map[string]any{"result": res}
 	}
 	msg := err.Error()
@@ -898,6 +960,41 @@ func (d *Daemon) relay(ctx context.Context, req map[string]any) map[string]any {
 		return map[string]any{"result": res}
 	}
 	return map[string]any{"error": msg}
+}
+
+// sendWatchingDialog sends a page call, returning early with a report when a
+// native dialog opens on (or already blocks) its tab: Chrome holds the call until
+// the dialog is answered.
+func (d *Daemon) sendWatchingDialog(ctx context.Context, method string, params any, sid string) (json.RawMessage, map[string]any, error) {
+	if sid == "" || method == "Page.handleJavaScriptDialog" {
+		res, err := d.send(ctx, method, params, sid)
+		return res, nil, err
+	}
+	dialog, stop := d.watchDialog(sid) // before the check, so no dialog slips between them
+	defer stop()
+	d.mu.Lock()
+	open, openSID := d.dialog, d.dialogSID
+	d.mu.Unlock()
+	if open != nil && openSID == sid {
+		return nil, dialogError(open), nil
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		res json.RawMessage
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := d.send(cctx, method, params, sid)
+		done <- result{res, err}
+	}()
+	select {
+	case r := <-done:
+		return r.res, nil, r.err
+	case p := <-dialog:
+		return nil, dialogError(p), nil
+	}
 }
 
 // Serve accepts IPC connections until shutdown, then closes owned resources.

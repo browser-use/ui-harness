@@ -1,0 +1,220 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/browser-use/ui-harness/go/internal/helpers"
+	"github.com/browser-use/ui-harness/go/internal/ipc"
+)
+
+// The daemon holds the screen lease (see daemon/screen.go). Browser tool calls
+// register with it and wait while another worker holds the screen; desktop
+// tools take the lease for themselves.
+
+var (
+	// leaseWait bounds how long a call waits for another worker's lease.
+	leaseWait = 2 * time.Minute
+	leasePoll = 100 * time.Millisecond
+)
+
+// autoLease is how long a desktop tool keeps the screen after its last call,
+// so a worker's next click or keystroke usually finds it still held.
+const autoLease = 10 * time.Second
+
+var errNoLease = errors.New("the running daemon has no screen lease; restart it with browser_restart_daemon")
+
+func screenCall(name string, req map[string]any) (map[string]any, error) {
+	req["client"] = helpers.ClientID()
+	m, err := ipc.Call(name, 5*time.Second, req)
+	if err != nil {
+		return nil, err
+	}
+	// A daemon from before the lease passes unknown requests on to the browser.
+	if e, _ := m["error"].(string); strings.HasPrefix(e, "request needs a method") {
+		return nil, errNoLease
+	}
+	return m, nil
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// enterScreen registers one browser tool call with daemon name, waiting while
+// another worker holds the screen. The returned func ends the call. A daemon
+// that cannot be reached is left to the tool itself to report.
+//
+//nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
+func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error) {
+	deadline := time.Now().Add(leaseWait)
+	for {
+		m, err := screenCall(name, map[string]any{"meta": "screen_enter", "read": readOnly})
+		if err != nil {
+			return func() {}, nil //nolint:nilerr // The tool reports the unreachable daemon in its own words.
+		}
+		if m["screen_leased"] == true {
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("%v (waited %s)", m["error"], leaseWait)
+			}
+			if err := sleep(ctx, leasePoll); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if e, ok := m["error"]; ok {
+			return nil, fmt.Errorf("%v", e)
+		}
+		call := m["call"]
+		return func() { _, _ = screenCall(name, map[string]any{"meta": "screen_exit", "call": call}) }, nil
+	}
+}
+
+// acquireScreen takes the screen lease of daemon name for ttl, waiting for
+// another holder and for other workers' running browser calls to end.
+//
+//nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
+func acquireScreen(ctx context.Context, name string, ttl time.Duration) error {
+	deadline := time.Now().Add(leaseWait)
+	for {
+		m, err := screenCall(name, map[string]any{"meta": "screen_acquire", "ttl_ms": ttl.Milliseconds()})
+		if err != nil {
+			return err
+		}
+		if m["granted"] == true {
+			return nil
+		}
+		if e, ok := m["error"]; ok {
+			return fmt.Errorf("%v", e)
+		}
+		if time.Now().After(deadline) {
+			releaseScreen(name)
+			if h, _ := m["holder"].(string); h != "" {
+				return fmt.Errorf("screen lease not granted after %s: another worker (%s) holds it", leaseWait, h)
+			}
+			return fmt.Errorf("screen lease not granted after %s: %v browser calls of other workers are still running", leaseWait, m["busy"])
+		}
+		if err := sleep(ctx, leasePoll); err != nil {
+			releaseScreen(name)
+			return err
+		}
+	}
+}
+
+func releaseScreen(name string) {
+	_, _ = screenCall(name, map[string]any{"meta": "screen_release"})
+}
+
+// desktopGate runs before each desktop tool: the ones that move the mouse,
+// type or change focus take the screen lease first. Without a running browser
+// daemon nothing else drives the screen through ui-harness, so they go ahead.
+//
+//nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
+func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawMessage) error {
+	if readOnly {
+		return nil
+	}
+	name := ipc.Name()
+	if !ipc.Ping(name, time.Second) {
+		return nil
+	}
+	err := acquireScreen(ctx, name, autoLease)
+	if errors.Is(err, errNoLease) {
+		_, _ = fmt.Fprintln(os.Stderr, "ui-harness mcp:", tool, "runs without a screen lease:", err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var input struct {
+		Sensitive bool `json:"sensitive"`
+	}
+	_ = json.Unmarshal(args, &input)
+	if input.Sensitive { // a secret goes in: a sign-in
+		if _, err := screenCall(name, map[string]any{"meta": "account_changed"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type leaseInput struct {
+	Action         string   `json:"action" jsonschema:"acquire or release"`
+	Seconds        *float64 `json:"seconds,omitempty" jsonschema:"acquire: seconds the lease lasts after your last call. Default 120, maximum 600."`
+	AccountChanged bool     `json:"account_changed,omitempty" jsonschema:"release: you signed in or switched accounts, so other workers must re-check theirs."`
+}
+
+// registerScreenTools adds screen_lease and browser_account_ack.
+//
+//nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
+func registerScreenTools(s *mcp.Server) {
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "screen_lease",
+		Description: "Hold the screen alone across several steps that use the real keyboard, mouse, window focus, OS dialogs or secret entry. " +
+			"Desktop tools take it on their own for each call; acquire it for a sequence that must not be interleaved. " +
+			"Other workers' browser calls wait while you hold it. Release it when done, with account_changed if you signed in or switched accounts.",
+		OutputSchema: objectSchema,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input leaseInput) (*mcp.CallToolResult, map[string]any, error) {
+		name := ipc.Name()
+		switch input.Action {
+		case "acquire":
+			seconds := 120.0
+			if input.Seconds != nil {
+				seconds = *input.Seconds
+			}
+			if seconds <= 0 || seconds > 600 {
+				return nil, nil, fmt.Errorf("seconds must be more than 0 and at most 600: %g", seconds)
+			}
+			if err := ensureDaemon(); err != nil {
+				return nil, nil, err
+			}
+			if err := acquireScreen(ctx, name, time.Duration(seconds*float64(time.Second))); err != nil {
+				return nil, nil, err
+			}
+			return nil, map[string]any{"held": true}, nil
+		case "release":
+			if input.AccountChanged {
+				if m, err := screenCall(name, map[string]any{"meta": "account_changed"}); err != nil {
+					return nil, nil, err
+				} else if e, ok := m["error"]; ok {
+					return nil, nil, fmt.Errorf("%v", e)
+				}
+			}
+			if !ipc.Ping(name, time.Second) {
+				return nil, map[string]any{"held": false}, nil
+			}
+			releaseScreen(name)
+			return nil, map[string]any{"held": false}, nil
+		}
+		return nil, nil, fmt.Errorf("action must be acquire or release: %q", input.Action)
+	})
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "browser_account_ack",
+		Description: "Confirm you re-checked which account your tabs are signed in to after another worker signed in or switched accounts. " +
+			"Until you do, only browser_page_info, browser_screenshot, browser_current_tab and browser_list_tabs work; other browser calls fail with account_changed.",
+		OutputSchema: objectSchema,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+		if err := ensureDaemon(); err != nil {
+			return nil, nil, err
+		}
+		m, err := screenCall(ipc.Name(), map[string]any{"meta": "account_ack"})
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, map[string]any{"generation": m["generation"]}, nil
+	})
+}

@@ -1,0 +1,243 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/browser-use/ui-harness/go/internal/cdp"
+	"github.com/browser-use/ui-harness/go/internal/proc"
+)
+
+func screenReq(d *Daemon, meta, client string, extra ...any) map[string]any {
+	req := map[string]any{"meta": meta, "client": client}
+	for i := 0; i+1 < len(extra); i += 2 {
+		req[extra[i].(string)] = extra[i+1]
+	}
+	return d.Handle(context.Background(), req, "").(map[string]any)
+}
+
+func self() string { return fmt.Sprintf("pid:%d:%s", os.Getpid(), proc.StartTime(os.Getpid())) }
+
+// A lease waits for other workers' running calls, holds back new ones, and frees them on release.
+func TestScreenLeaseDrainsAndBlocks(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	call := screenReq(d, "screen_enter", "a")["call"]
+	if call == nil {
+		t.Fatal("first call not registered")
+	}
+	if r := screenReq(d, "screen_acquire", "hid"); r["granted"] != false || r["busy"] != 1 {
+		t.Fatalf("lease granted over a running call: %v", r)
+	}
+	if r := screenReq(d, "screen_enter", "a"); r["screen_leased"] != true {
+		t.Fatalf("new call started while a lease waits: %v", r)
+	}
+	if r := screenReq(d, "screen_acquire", "other"); r["granted"] != false || r["holder"] != "hid" {
+		t.Fatalf("second acquirer: %v", r)
+	}
+	screenReq(d, "screen_exit", "a", "call", call)
+	if r := screenReq(d, "screen_acquire", "hid"); r["granted"] != true {
+		t.Fatalf("lease not granted after the call ended: %v", r)
+	}
+	// The holder's own calls and reads by anyone still run; other workers' browser calls do not.
+	if r := screenReq(d, "screen_enter", "hid"); r["call"] == nil {
+		t.Fatalf("holder refused: %v", r)
+	}
+	if r := d.Handle(t.Context(), map[string]any{"method": "Runtime.evaluate", "client": "a"}, ""); r.(map[string]any)["screen_leased"] != true {
+		t.Fatalf("CDP request ran during another worker's lease: %v", r)
+	}
+	screenReq(d, "screen_release", "hid")
+	if r := screenReq(d, "screen_enter", "a"); r["call"] == nil {
+		t.Fatalf("call still refused after release: %v", r)
+	}
+}
+
+func TestScreenLeaseEndsWithItsHolder(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dead := "pid:999999999:gone"
+	if r := screenReq(d, "screen_acquire", dead); r["granted"] != true {
+		t.Fatalf("acquire: %v", r)
+	}
+	r := screenReq(d, "screen_enter", "a")
+	if r["call"] == nil {
+		t.Fatalf("lease of an exited process still blocks: %v", r)
+	}
+	screenReq(d, "screen_exit", "a", "call", r["call"])
+	if r := screenReq(d, "screen_acquire", self(), "ttl_ms", 50); r["granted"] != true {
+		t.Fatalf("acquire: %v", r)
+	}
+	if r := screenReq(d, "screen_enter", "a"); r["screen_leased"] != true {
+		t.Fatalf("live lease does not block: %v", r)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if r := screenReq(d, "screen_enter", "a"); r["call"] == nil {
+		t.Fatalf("expired lease still blocks: %v", r)
+	}
+}
+
+// A call of an exited worker never holds up a lease.
+func TestScreenLeaseSkipsCallsOfExitedWorkers(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	screenReq(d, "screen_enter", "pid:999999999:gone")
+	if r := screenReq(d, "screen_acquire", "hid"); r["granted"] != true {
+		t.Fatalf("lease waits on an exited worker: %v", r)
+	}
+}
+
+func TestAccountChangeMakesOthersRecheck(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	screenReq(d, "screen_enter", "a")
+	if r := screenReq(d, "account_changed", "hid"); r["error"] == nil {
+		t.Fatalf("account change without the lease: %v", r)
+	}
+	screenReq(d, "screen_acquire", "hid")
+	screenReq(d, "screen_exit", "a", "call", 1)
+	screenReq(d, "screen_acquire", "hid")
+	if r := screenReq(d, "account_changed", "hid"); r["generation"] != 1 {
+		t.Fatalf("account change: %v", r)
+	}
+	screenReq(d, "screen_release", "hid")
+	if r := screenReq(d, "screen_enter", "hid"); r["call"] == nil {
+		t.Fatalf("the worker that signed in must not re-check: %v", r)
+	}
+	r := screenReq(d, "screen_enter", "a")
+	if r["account_changed"] != 1 || !strings.Contains(fmt.Sprint(r["error"]), "browser_account_ack") {
+		t.Fatalf("other worker not told to re-check: %v", r)
+	}
+	if r := screenReq(d, "screen_enter", "a", "read", true); r["call"] == nil {
+		t.Fatalf("reads must work for the re-check: %v", r)
+	}
+	screenReq(d, "account_ack", "a")
+	if r := screenReq(d, "screen_enter", "a"); r["call"] == nil {
+		t.Fatalf("still refused after the ack: %v", r)
+	}
+	if r := screenReq(d, "screen_enter", "new"); r["call"] == nil {
+		t.Fatalf("a worker that starts later has nothing to re-check: %v", r)
+	}
+}
+
+func TestTabsBelongToOneWorker(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	ctx := t.Context()
+	if err := d.claimTab(ctx, "a", "T1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.claimTab(ctx, "a", "T1"); err != nil {
+		t.Fatalf("owner refused its own tab: %v", err)
+	}
+	for _, other := range []string{"b", ""} {
+		if err := d.claimTab(ctx, other, "T1"); err == nil || !strings.Contains(err.Error(), "tab_owned") {
+			t.Fatalf("%q drove a's tab: %v", other, err)
+		}
+	}
+	if err := d.claimTab(ctx, "", "T2"); err != nil || d.ownerOf("T2") != "" {
+		t.Fatalf("anonymous use of an unowned tab: %v owner %q", err, d.ownerOf("T2"))
+	}
+	d.setOwner("T3", "pid:999999999:gone")
+	if err := d.claimTab(ctx, "b", "T3"); err != nil || d.ownerOf("T3") != "b" {
+		t.Fatalf("tab of an exited worker not reclaimed: %v owner %q", err, d.ownerOf("T3"))
+	}
+	if r := d.Handle(ctx, map[string]any{"meta": "attach", "target_id": "T1", "agent": "b"}, "").(map[string]any); !strings.Contains(fmt.Sprint(r["error"]), "tab_owned") {
+		t.Fatalf("attach to another worker's tab: %v", r)
+	}
+	if r := d.Handle(ctx, map[string]any{"meta": "claim_tab", "target_id": "T1", "agent": "b"}, "").(map[string]any); r["ok"] != false {
+		t.Fatalf("claimed another worker's blank tab: %v", r)
+	}
+}
+
+// dialTabs connects d to a browser where POPUP was opened by OWNED, and
+// Runtime.evaluate raises an alert instead of answering.
+func dialTabs(t *testing.T, d *Daemon) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		ctx := context.Background()
+		for {
+			_, data, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			var m struct {
+				ID        int64  `json:"id"`
+				Method    string `json:"method"`
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(data, &m)
+			res := `{}`
+			switch m.Method {
+			case "Target.getTargetInfo":
+				res = `{"targetInfo":{"targetId":"POPUP","type":"page","openerId":"OWNED"}}`
+			case "Target.createTarget":
+				res = `{"targetId":"NEW"}`
+			case "Runtime.evaluate":
+				event := `{"method":"Page.javascriptDialogOpening","params":{"type":"alert","message":"hi"},"sessionId":"` + m.SessionID + `"}`
+				_ = ws.Write(ctx, websocket.MessageText, []byte(event))
+				continue
+			}
+			_ = ws.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"id":%d,"result":%s}`, m.ID, res)))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c, err := cdp.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), time.Second, d.recordEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	d.cdp = c
+}
+
+func TestPopupBelongsToItsOpenersWorker(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	d.setOwner("OWNED", "a")
+	if err := d.claimTab(t.Context(), "b", "POPUP"); err == nil {
+		t.Fatal("b took a popup of a's tab")
+	}
+	if err := d.claimTab(t.Context(), "a", "POPUP"); err != nil || d.ownerOf("POPUP") != "a" {
+		t.Fatalf("a's popup: %v owner %q", err, d.ownerOf("POPUP"))
+	}
+	r := d.Handle(t.Context(), map[string]any{"method": "Target.createTarget", "params": map[string]any{"url": "about:blank"}, "agent": "b"}, "").(map[string]any)
+	if r["error"] != nil || d.ownerOf("NEW") != "b" {
+		t.Fatalf("new tab not owned by its creator: %v owner %q", r, d.ownerOf("NEW"))
+	}
+}
+
+// A call that raises a native dialog returns a report instead of waiting for an answer.
+func TestDialogIsReportedNotLeftBlocking(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	d.mu.Lock()
+	d.session, d.targetID = "S1", "TAB"
+	d.mu.Unlock()
+	done := make(chan map[string]any, 1)
+	go func() {
+		done <- d.Handle(t.Context(), map[string]any{"method": "Runtime.evaluate", "params": map[string]any{"expression": "alert('hi')"}}, "").(map[string]any)
+	}()
+	select {
+	case r := <-done:
+		if !strings.Contains(fmt.Sprint(r["error"]), `dialog_open: the page opened a JavaScript alert dialog ("hi")`) {
+			t.Fatalf("dialog report: %v", r)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("call still blocked by the dialog")
+	}
+	// Later calls on that tab are told at once; answering the dialog still goes through.
+	r := d.Handle(t.Context(), map[string]any{"method": "DOM.getDocument"}, "").(map[string]any)
+	if !strings.Contains(fmt.Sprint(r["error"]), "dialog_open") {
+		t.Fatalf("call on a frozen tab: %v", r)
+	}
+	r = d.Handle(t.Context(), map[string]any{"method": "Page.handleJavaScriptDialog", "params": map[string]any{"accept": true}}, "").(map[string]any)
+	if r["error"] != nil {
+		t.Fatalf("answering the dialog: %v", r)
+	}
+}

@@ -59,7 +59,11 @@ type H struct {
 
 func New(name string) *H {
 	h := &H{Name: name}
+	agent := AgentID()
 	h.Send = func(req M, timeout time.Duration) (M, error) {
+		// The daemon checks every request against the screen lease and tab owners.
+		req = maps.Clone(req)
+		req["client"], req["agent"] = ClientID(), agent
 		m, err := ipc.Call(name, timeout, req)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			label := req["method"]

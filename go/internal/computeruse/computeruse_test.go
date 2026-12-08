@@ -43,7 +43,7 @@ func TestRegisterForwardsImagesAndStructuredContent(t *testing.T) {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "denied"}}}, nil
 		})
 	proxy := mcp.NewServer(&mcp.Implementation{Name: "proxy"}, nil)
-	if err := register(context.Background(), proxy, connect(t, native)); err != nil {
+	if err := register(context.Background(), proxy, connect(t, native), nil); err != nil {
 		t.Fatal(err)
 	}
 	client := connect(t, proxy)
