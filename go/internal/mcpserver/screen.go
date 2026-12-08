@@ -129,10 +129,10 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 		return nothing, nil
 	}
 	name := ipc.Name()
-	if !ipc.Ping(name, time.Second) {
-		return nothing, nil
-	}
 	err := acquireScreen(ctx, name, autoLease)
+	if unreachable(err) {
+		return nothing, nil // no daemon, so no browser work through ui-harness to share the screen with
+	}
 	if errors.Is(err, errNoLease) {
 		_, _ = fmt.Fprintln(os.Stderr, "ui-harness mcp:", tool, "runs without a screen lease:", err)
 		return nothing, nil
@@ -149,7 +149,8 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 			return nil, err
 		}
 	}
-	// While the action runs it counts as a call of the holder, which keeps the lease.
+	// While the action runs it counts as a call of the holder, which keeps the
+	// lease for as long as it runs, or until this process exits.
 	m, err := screenCall(name, map[string]any{"meta": "screen_enter", "desktop": true})
 	if err != nil {
 		return nil, err
@@ -157,38 +158,26 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 	if e, ok := m["error"]; ok {
 		return nil, fmt.Errorf("%v", e)
 	}
-	// A heartbeat keeps the action registered however long it runs; if the end
-	// is lost, the daemon drops it once the heartbeat stops.
 	call := m["call"]
-	stop, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		tick := time.NewTicker(5 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tick.C:
-				_, _ = screenCall(name, map[string]any{"meta": "screen_beat", "call": call})
-			}
-		}
-	}()
-	return func() {
-		close(stop)
-		<-stopped
-		exitCall(name, call)
-	}, nil
+	return func() { exitCall(name, call) }, nil
 }
 
-// exitCall ends a registered call, retrying briefly: a lost end holds up other workers.
+// exitCall ends a registered call. Until the daemon has it, the call holds up
+// other workers, so a failed end is retried in the background for as long as
+// this process lives (its exit ends the call anyway).
 func exitCall(name string, call any) {
-	for range 3 {
-		if _, err := screenCall(name, map[string]any{"meta": "screen_exit", "call": call}); err == nil || unreachable(err) {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
+	try := func() bool {
+		_, err := screenCall(name, map[string]any{"meta": "screen_exit", "call": call})
+		return err == nil || unreachable(err)
 	}
+	if try() {
+		return
+	}
+	go func() {
+		for wait := 200 * time.Millisecond; !try(); wait = min(2*wait, 5*time.Second) {
+			time.Sleep(wait)
+		}
+	}()
 }
 
 // unreachable is a daemon that is not running, as opposed to one that failed to answer.

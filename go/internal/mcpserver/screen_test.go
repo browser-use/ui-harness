@@ -39,4 +39,8 @@ func TestAdmissionFailsClosed(t *testing.T) {
 	if _, err := enterScreen(t.Context(), "mute", false); err == nil || unreachable(err) || errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("silent daemon admitted the call: %v after %s", err, time.Since(start))
 	}
+	t.Setenv("BU_NAME", "mute")
+	if _, err := desktopGate(t.Context(), "computer_click", false, nil); err == nil {
+		t.Fatal("silent daemon let a desktop action skip the lease")
+	}
 }

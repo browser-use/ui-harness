@@ -401,16 +401,30 @@ func TestLongDesktopActionKeepsTheLease(t *testing.T) {
 		d.scr.calls[id] = c
 		d.mu.Unlock()
 	}
-	age(2 * staleCall)                              // started long ago...
-	screenReq(d, "screen_beat", holder, "call", id) // ...and still beating
+	age(2 * staleCall) // started long ago and still running
 	time.Sleep(100 * time.Millisecond)
 	if r := screenReq(d, "screen_enter", "b"); r["screen_leased"] != true {
 		t.Fatalf("long desktop action lost the lease: %v", r)
 	}
-	// Its end is lost: once the heartbeat stops, the lease is free again.
-	age(2 * desktopBeat)
+	screenReq(d, "screen_exit", holder, "call", id)
+	time.Sleep(100 * time.Millisecond)
 	if r := screenReq(d, "screen_enter", "b"); r["call"] == nil {
-		t.Fatalf("lost desktop end still holds the lease: %v", r)
+		t.Fatalf("ended desktop action still holds the lease: %v", r)
+	}
+}
+
+// A browser-level message of a non-flat session belongs to that session's worker.
+func TestBrowserLevelSessionEventsAreOwned(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.mu.Lock()
+	d.tabTargets["SB"] = "TB"
+	d.mu.Unlock()
+	d.setOwner("TB", "b")
+	d.recordEvent("Target.receivedMessageFromTarget", json.RawMessage(`{"sessionId":"SB","message":"private"}`), "")
+	d.recordEvent("Target.targetInfoChanged", json.RawMessage(`{"targetInfo":{"targetId":"TB"}}`), "")
+	out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event)
+	if len(out) != 0 {
+		t.Fatalf("a drained b's browser-level events: %v", out)
 	}
 }
 

@@ -440,7 +440,7 @@ func (d *Daemon) recordEvent(method string, params json.RawMessage, sid string) 
 	}
 	d.mu.Lock()
 	// The owner is kept with the event: a later detach forgets which tab the session showed.
-	d.events = append(d.events, event{Method: method, Params: params, SessionID: sp, owner: d.ownerOfSessionLocked(sp)})
+	d.events = append(d.events, event{Method: method, Params: params, SessionID: sp, owner: d.eventOwnerLocked(sp, params)})
 	if len(d.events) > bufSize {
 		d.events = d.events[len(d.events)-bufSize:]
 	}
@@ -613,7 +613,7 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		}
 	}
 	switch meta {
-	case "screen_enter", "screen_exit", "screen_beat", "screen_acquire", "screen_release", "screen_status", "account_changed", "account_ack":
+	case "screen_enter", "screen_exit", "screen_acquire", "screen_release", "screen_status", "account_changed", "account_ack":
 		return d.handleScreen(meta, req)
 	case "ping":
 		return map[string]any{"pong": true, "pid": os.Getpid(), "browser_kind": d.cfg.Kind}
