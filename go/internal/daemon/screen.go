@@ -156,14 +156,24 @@ func (d *Daemon) accountChangedError(gen int) map[string]any {
 		"account_changed": gen}
 }
 
-// leaseGate refuses a CDP request while another client holds a granted lease. Caller does not hold d.mu.
-func (d *Daemon) leaseGate(client string) map[string]any {
+// leaseGate refuses a CDP request while another client holds the lease. While
+// it waits for running calls to end, only clients with such a call get through.
+// Caller does not hold d.mu.
+func (d *Daemon) leaseGate(client string, now time.Time) map[string]any {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if h := d.holderLocked(time.Now()); h != "" && h != client && d.scr.granted {
-		return leasedError(h)
+	h := d.holderLocked(now)
+	if h == "" || h == client {
+		return nil
 	}
-	return nil
+	if !d.scr.granted {
+		for _, c := range d.scr.calls {
+			if c.client == client {
+				return nil
+			}
+		}
+	}
+	return leasedError(h)
 }
 
 func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
@@ -326,8 +336,14 @@ func (d *Daemon) targetOf(method string, params any, sid string) string {
 			return ""
 		}
 		p, _ := params.(map[string]any)
-		tid, _ := p["targetId"].(string)
-		return tid
+		if tid, _ := p["targetId"].(string); tid != "" {
+			return tid
+		}
+		// detachFromTarget and sendMessageToTarget name a session instead.
+		sid, _ = p["sessionId"].(string)
+		if sid == "" {
+			return ""
+		}
 	}
 	if sid == "" {
 		return ""

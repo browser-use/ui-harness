@@ -65,8 +65,9 @@ func command(configured string) (string, []string, error) {
 
 func (b *Backend) Close() error { return b.session.Close() }
 
-// Gate runs before each desktop tool call; an error refuses the call.
-type Gate func(ctx context.Context, tool string, readOnly bool, args json.RawMessage) error
+// Gate runs before each desktop tool call; an error refuses the call, and
+// done runs when the call ends.
+type Gate func(ctx context.Context, tool string, readOnly bool, args json.RawMessage) (done func(), err error)
 
 // Register forwards the native helper's schemas and results over the existing
 // server connection. Reuse its session so observations and element IDs agree.
@@ -101,9 +102,11 @@ func register(ctx context.Context, server *mcp.Server, session *mcp.ClientSessio
 		}
 		server.AddTool(&tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if gate != nil {
-				if err := gate(ctx, tool.Name, readOnly, request.Params.Arguments); err != nil {
+				done, err := gate(ctx, tool.Name, readOnly, request.Params.Arguments)
+				if err != nil {
 					return helperToolError(err)
 				}
+				defer done()
 			}
 			result, err := session.CallTool(ctx, &mcp.CallToolParams{
 				Name:      name,

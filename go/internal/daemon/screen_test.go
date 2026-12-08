@@ -241,3 +241,51 @@ func TestDialogIsReportedNotLeftBlocking(t *testing.T) {
 		t.Fatalf("answering the dialog: %v", r)
 	}
 }
+
+// A session named in a Target.* call is owned like its tab.
+func TestDetachNeedsTheSessionsOwner(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	d.mu.Lock()
+	d.tabs["A_TAB"], d.tabTargets["A_SESSION"] = "A_SESSION", "A_TAB"
+	d.mu.Unlock()
+	d.setOwner("A_TAB", "a")
+	r := d.Handle(t.Context(), map[string]any{"method": "Target.detachFromTarget", "params": map[string]any{"sessionId": "A_SESSION"}, "agent": "b"}, "").(map[string]any)
+	if !strings.Contains(fmt.Sprint(r["error"]), "tab_owned") {
+		t.Fatalf("b detached a's session: %v", r)
+	}
+}
+
+// While a lease waits for running calls, only those calls' clients reach the browser.
+func TestPendingLeaseAdmitsOnlyRunningCalls(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	screenReq(d, "screen_enter", "running")
+	if r := screenReq(d, "screen_acquire", "hid"); r["granted"] != false {
+		t.Fatalf("acquire: %v", r)
+	}
+	create := func(client string) map[string]any {
+		return d.Handle(t.Context(), map[string]any{"method": "Target.createTarget", "params": map[string]any{"url": "about:blank"}, "client": client}, "").(map[string]any)
+	}
+	if r := create("running"); r["error"] != nil {
+		t.Fatalf("running call refused while it drains: %v", r)
+	}
+	if r := create("newcomer"); r["screen_leased"] != true {
+		t.Fatalf("new CDP request passed a pending lease: %v", r)
+	}
+}
+
+func TestDialogsAreKeptPerTab(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	s1, s2 := "S1", "S2"
+	d.recordEvent("Page.javascriptDialogOpening", json.RawMessage(`{"type":"alert","message":"one"}`), s1)
+	d.recordEvent("Page.javascriptDialogOpening", json.RawMessage(`{"type":"confirm","message":"two"}`), s2)
+	d.recordEvent("Page.javascriptDialogClosed", json.RawMessage(`{}`), s2)
+	r := d.Handle(t.Context(), map[string]any{"meta": "pending_dialog", "session_id": s1}, "").(map[string]any)
+	if p, _ := r["dialog"].(json.RawMessage); !strings.Contains(string(p), `"one"`) {
+		t.Fatalf("first tab's dialog lost: %v", r)
+	}
+	if r := d.Handle(t.Context(), map[string]any{"meta": "pending_dialog", "session_id": s2}, "").(map[string]any); r["dialog"] != nil {
+		t.Fatalf("closed dialog still reported: %v", r)
+	}
+}

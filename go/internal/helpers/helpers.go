@@ -420,7 +420,7 @@ func (h *H) gotoOn(url, session string) (M, error) {
 
 // PageInfo is viewport, scroll and page size; or the open native dialog, which freezes the page.
 func (h *H) PageInfo() (M, error) {
-	m, err := h.send(M{"meta": "pending_dialog"}, callTimeout)
+	m, err := h.send(M{"meta": "pending_dialog", "session_id": h.session}, callTimeout)
 	if err != nil {
 		return nil, err
 	}

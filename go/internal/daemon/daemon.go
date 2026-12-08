@@ -95,8 +95,7 @@ type Daemon struct {
 	agentTabs   map[string]string // agent -> its own current tab
 	attachMu    sync.Mutex        // one attach per tab at a time, so the cache never holds two sessions
 	events      []event
-	dialog      json.RawMessage
-	dialogSID   string                          // session of the open dialog
+	dialogs     map[string]json.RawMessage      // session -> its open native dialog
 	dialogWatch map[chan json.RawMessage]string // relayed calls waiting on a session, by channel
 	scr         screen
 	shutting    bool
@@ -285,7 +284,7 @@ func (d *Daemon) attachFirstPage(ctx context.Context, replaces string, enableDom
 	if len(pages) == 0 && !recoverLocal && harnessOpenedInspect() {
 		// After permissions are granted the only tab is often chrome://inspect.
 		for _, t := range targets {
-			if isInspectTab(t) {
+			if isInspectTab(t) && d.ownerOf(t.TargetID) == "" {
 				pages, takeOver = []Target{t}, t.TargetID
 				break
 			}
@@ -452,12 +451,13 @@ func (d *Daemon) recordEvent(method string, params json.RawMessage, sid string) 
 				delete(d.tabs, tid)
 			}
 			delete(d.tabTargets, v.SessionID)
-			if v.SessionID == d.dialogSID {
-				d.dialog, d.dialogSID = nil, ""
-			}
+			delete(d.dialogs, v.SessionID)
 		}
 	case "Page.javascriptDialogOpening":
-		d.dialog, d.dialogSID = params, sid
+		if d.dialogs == nil {
+			d.dialogs = map[string]json.RawMessage{}
+		}
+		d.dialogs[sid] = params
 		for ch, watched := range d.dialogWatch {
 			if watched == sid {
 				select {
@@ -467,7 +467,7 @@ func (d *Daemon) recordEvent(method string, params json.RawMessage, sid string) 
 			}
 		}
 	case "Page.javascriptDialogClosed":
-		d.dialog, d.dialogSID = nil, ""
+		delete(d.dialogs, sid)
 	case "Page.loadEventFired", "Page.domContentEventFired":
 		markSession = d.session
 	}
@@ -604,7 +604,7 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 	// While another worker holds the screen, nothing but reads reaches the browser.
 	if method, _ := req["method"].(string); meta == "set_session" || meta == "attach" ||
 		meta == "" && method != "Target.getTargets" && method != "Target.getTargetInfo" {
-		if refused := d.leaseGate(client); refused != nil {
+		if refused := d.leaseGate(client, time.Now()); refused != nil {
 			return refused
 		}
 	}
@@ -794,12 +794,16 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		d.mu.Unlock()
 		return map[string]any{"names": names}
 	case "pending_dialog":
+		sid, _ := req["session_id"].(string)
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.dialog == nil {
-			return map[string]any{"dialog": nil}
+		if sid == "" {
+			sid = d.session
 		}
-		return map[string]any{"dialog": d.dialog}
+		if p := d.dialogs[sid]; p != nil {
+			return map[string]any{"dialog": p}
+		}
+		return map[string]any{"dialog": nil}
 	case "shutdown":
 		return d.shutdown(ctx)
 	case "record_observe", "record_start", "record_stop", "record_dir":
@@ -973,9 +977,9 @@ func (d *Daemon) sendWatchingDialog(ctx context.Context, method string, params a
 	dialog, stop := d.watchDialog(sid) // before the check, so no dialog slips between them
 	defer stop()
 	d.mu.Lock()
-	open, openSID := d.dialog, d.dialogSID
+	open := d.dialogs[sid]
 	d.mu.Unlock()
-	if open != nil && openSID == sid {
+	if open != nil {
 		return nil, dialogError(open), nil
 	}
 	cctx, cancel := context.WithCancel(ctx)

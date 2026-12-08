@@ -20,8 +20,8 @@ import (
 // tools take the lease for themselves.
 
 var (
-	// leaseWait bounds how long a call waits for another worker's lease.
-	leaseWait = 2 * time.Minute
+	// leaseWait bounds how long a call waits for another worker's lease: past the longest lease.
+	leaseWait = 11 * time.Minute
 	leasePoll = 100 * time.Millisecond
 )
 
@@ -124,21 +124,22 @@ func releaseScreen(name string) {
 // daemon nothing else drives the screen through ui-harness, so they go ahead.
 //
 //nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
-func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawMessage) error {
+func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawMessage) (func(), error) {
+	nothing := func() {}
 	if readOnly {
-		return nil
+		return nothing, nil
 	}
 	name := ipc.Name()
 	if !ipc.Ping(name, time.Second) {
-		return nil
+		return nothing, nil
 	}
 	err := acquireScreen(ctx, name, autoLease)
 	if errors.Is(err, errNoLease) {
 		_, _ = fmt.Fprintln(os.Stderr, "ui-harness mcp:", tool, "runs without a screen lease:", err)
-		return nil
+		return nothing, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var input struct {
 		Sensitive bool `json:"sensitive"`
@@ -146,10 +147,31 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 	_ = json.Unmarshal(args, &input)
 	if input.Sensitive { // a secret goes in: a sign-in
 		if _, err := screenCall(name, map[string]any{"meta": "account_changed"}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return holdScreen(name), nil
+}
+
+// holdScreen renews this process's lease until the returned func runs, so a
+// long native action never outlives it.
+func holdScreen(name string) func() {
+	stop := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		tick := time.NewTicker(autoLease / 3)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				_, _ = screenCall(name, map[string]any{"meta": "screen_acquire", "ttl_ms": autoLease.Milliseconds()})
+			}
+		}
+	}()
+	return func() { close(stop); <-ended }
 }
 
 type leaseInput struct {
