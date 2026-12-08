@@ -284,8 +284,9 @@ func (d *Daemon) attachFirstPage(ctx context.Context, replaces string, enableDom
 	if len(pages) == 0 && !recoverLocal && harnessOpenedInspect() {
 		// After permissions are granted the only tab is often chrome://inspect.
 		for _, t := range targets {
-			if isInspectTab(t) && d.ownerOf(t.TargetID) == "" {
+			if isInspectTab(t) && d.reserve(t.TargetID) {
 				pages, takeOver = []Target{t}, t.TargetID
+				defer d.setOwner(t.TargetID, "") // the daemon's shared tab once adopted
 				break
 			}
 		}
@@ -364,12 +365,13 @@ func (d *Daemon) closeInspectTabs(ctx context.Context, targets []Target) {
 	d.mu.Unlock()
 	for _, t := range targets {
 		// Another worker's tab is never swept, even when it shows chrome://inspect.
-		if t.TargetID != own && isInspectTab(t) && d.ownerOf(t.TargetID) == "" {
+		if t.TargetID != own && isInspectTab(t) && d.reserve(t.TargetID) {
 			if _, err := d.send(ctx, "Target.closeTarget", map[string]any{"targetId": t.TargetID}, ""); err != nil {
 				d.logf(fmt.Sprintf("close inspect tab %s: %v", t.TargetID, err))
 			} else {
 				d.logf("closed leftover chrome://inspect tab " + t.TargetID)
 			}
+			d.setOwner(t.TargetID, "")
 		}
 	}
 	_ = os.Remove(paths.InspectMarker())
@@ -619,7 +621,8 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		d.mu.Lock()
 		var out, kept []event
 		for _, e := range d.events {
-			if (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) {
+			// Events of another worker's tab stay for that worker.
+			if (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !d.foreignLocked(e.SessionID, agent) {
 				out = append(out, e)
 			} else {
 				kept = append(kept, e) // other sessions' events stay for their own snippets
@@ -893,6 +896,17 @@ func (d *Daemon) relay(ctx context.Context, req map[string]any, agent string) ma
 	}
 	if err := d.claimTab(ctx, agent, tid); err != nil {
 		return map[string]any{"error": err.Error()}
+	}
+	// A Target.* call naming both a tab and a session needs both.
+	if p, _ := params.(map[string]any); strings.HasPrefix(method, "Target.") && p["targetId"] != nil && p["sessionId"] != nil {
+		other, _ := p["sessionId"].(string)
+		stid, known := d.targetOf("", nil, other)
+		if !known {
+			return map[string]any{"error": sessionNotFound + ": the daemon did not open this session"}
+		}
+		if err := d.claimTab(ctx, agent, stid); err != nil {
+			return map[string]any{"error": err.Error()}
+		}
 	}
 	// Both wait for a compositor frame, which a hidden headless tab never produces.
 	if p, _ := params.(map[string]any); method == "Page.captureScreenshot" || method == "Input.dispatchMouseEvent" && p["type"] == "mouseWheel" {

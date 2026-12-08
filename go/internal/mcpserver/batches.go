@@ -139,7 +139,7 @@ func registerBatchTools(s *mcp.Server) {
 			if name == "" {
 				name = ipc.Name()
 			}
-			exit, err := enterScreen(ctx, name, true)
+			exit, err := enterScreen(ctx, name, false) // it consumes events, so not a re-check read
 			if err != nil {
 				return nil, err
 			}

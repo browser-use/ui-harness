@@ -349,3 +349,74 @@ func TestDesktopActionHoldsTheLease(t *testing.T) {
 		t.Fatalf("lease outlived its idle time: %v", r)
 	}
 }
+
+// A worker draining all events never takes events of another worker's tab.
+func TestDrainLeavesOtherWorkersEvents(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.mu.Lock()
+	d.tabTargets["SA"], d.tabTargets["SB"] = "TA", "TB"
+	d.mu.Unlock()
+	d.setOwner("TA", "a")
+	d.setOwner("TB", "b")
+	d.recordEvent("Network.requestWillBeSent", json.RawMessage(`{}`), "SA")
+	d.recordEvent("Network.requestWillBeSent", json.RawMessage(`{}`), "SB")
+	out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event)
+	if len(out) != 1 || *out[0].SessionID != "SA" {
+		t.Fatalf("a drained %v", out)
+	}
+	if len(d.events) != 1 || *d.events[0].SessionID != "SB" {
+		t.Fatalf("b's events: %v", d.events)
+	}
+}
+
+// The daemon reserves a tab before closing or adopting it, so no worker claims it meanwhile.
+func TestReservedTabIsNotClaimed(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.setOwner("OWNED", "a")
+	if d.reserve("OWNED") {
+		t.Fatal("reserved a worker's tab")
+	}
+	if !d.reserve("INSPECT") {
+		t.Fatal("could not reserve an unowned tab")
+	}
+	if err := d.claimTab(t.Context(), "b", "INSPECT"); err == nil {
+		t.Fatal("b claimed a tab the daemon is closing")
+	}
+	d.setOwner("INSPECT", "")
+	if err := d.claimTab(t.Context(), "b", "INSPECT"); err != nil {
+		t.Fatalf("after the reservation: %v", err)
+	}
+}
+
+// A desktop action that runs past the stale-call limit still holds the lease.
+func TestLongDesktopActionKeepsTheLease(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	holder := self()
+	screenReq(d, "screen_acquire", holder, "ttl_ms", 50)
+	id := number(screenReq(d, "screen_enter", holder, "desktop", true)["call"])
+	d.mu.Lock()
+	c := d.scr.calls[id]
+	c.at = time.Now().Add(-2 * staleCall)
+	d.scr.calls[id] = c
+	d.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	if r := screenReq(d, "screen_enter", "b"); r["screen_leased"] != true {
+		t.Fatalf("long desktop action lost the lease: %v", r)
+	}
+}
+
+// A Target.* call naming another worker's session is refused even when it also names an own tab.
+func TestConflictingTargetAndSession(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	d.mu.Lock()
+	d.tabTargets["VICTIM"] = "TA"
+	d.mu.Unlock()
+	d.setOwner("TA", "a")
+	d.setOwner("TB", "b")
+	r := d.Handle(t.Context(), map[string]any{"method": "Target.detachFromTarget",
+		"params": map[string]any{"targetId": "TB", "sessionId": "VICTIM"}, "agent": "b"}, "").(map[string]any)
+	if !strings.Contains(fmt.Sprint(r["error"]), "tab_owned") {
+		t.Fatalf("b reached a's session through its own tab: %v", r)
+	}
+}

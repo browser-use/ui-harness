@@ -123,7 +123,7 @@ func later(a, b time.Time) time.Time {
 // holderLocked is the live lease holder (granted or draining), clearing an expired or dead one. Caller holds d.mu.
 func (d *Daemon) holderLocked(now time.Time) string {
 	s := &d.scr
-	if s.holder != "" && (!alive(s.holder) || now.After(s.until) && !d.desktopBusyLocked(now)) {
+	if s.holder != "" && (!alive(s.holder) || now.After(s.until) && !d.desktopBusyLocked()) {
 		d.logf(fmt.Sprintf("screen lease of %s ended (expired or exited)", s.holder))
 		s.holder, s.granted, s.until, s.ttl = "", false, time.Time{}, 0
 	}
@@ -131,9 +131,9 @@ func (d *Daemon) holderLocked(now time.Time) string {
 }
 
 // desktopBusyLocked is whether the holder's desktop action is still running. Caller holds d.mu.
-func (d *Daemon) desktopBusyLocked(now time.Time) bool {
+func (d *Daemon) desktopBusyLocked() bool {
 	for _, c := range d.scr.calls {
-		if c.desktop && c.client == d.scr.holder && now.Sub(c.at) <= staleCall {
+		if c.desktop && c.client == d.scr.holder {
 			return true
 		}
 	}
@@ -144,7 +144,8 @@ func (d *Daemon) desktopBusyLocked(now time.Time) bool {
 func (d *Daemon) busyLocked(client string, now time.Time) int {
 	n := 0
 	for id, c := range d.scr.calls {
-		if now.Sub(c.at) > staleCall || !alive(c.client) {
+		// A desktop action is never stale: the native call still drives the screen.
+		if !c.desktop && now.Sub(c.at) > staleCall || !alive(c.client) {
 			delete(d.scr.calls, id)
 			continue
 		}
@@ -253,7 +254,7 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 		}
 		return map[string]any{"granted": true, "until_ms": s.until.UnixMilli()}
 	case "screen_release":
-		if holder == client && d.desktopBusyLocked(now) {
+		if holder == client && d.desktopBusyLocked() {
 			return map[string]any{"error": "a desktop action of this worker is still running; release after it ends"}
 		}
 		if holder == client {
@@ -288,6 +289,37 @@ func (d *Daemon) ownerOf(tid string) string {
 		owner = ""
 	}
 	return owner
+}
+
+// reserveOwner holds a tab for the daemon itself while it closes or adopts it.
+const reserveOwner = "daemon"
+
+// reserve marks an unowned tab as the daemon's, so no worker claims it between
+// the check and the daemon's action. Release it with setOwner(tid, "").
+func (d *Daemon) reserve(tid string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if o := d.scr.owners[tid]; o != "" && alive(o) {
+		return false
+	}
+	if d.scr.owners == nil {
+		d.scr.owners = map[string]string{}
+	}
+	d.scr.owners[tid] = reserveOwner
+	return true
+}
+
+// foreignLocked is whether session sid shows a tab another live worker owns. Caller holds d.mu.
+func (d *Daemon) foreignLocked(sid *string, agent string) bool {
+	if sid == nil {
+		return false
+	}
+	tid := d.tabTargets[*sid]
+	if *sid == d.session {
+		tid = d.targetID
+	}
+	o := d.scr.owners[tid]
+	return o != "" && o != agent && alive(o)
 }
 
 func (d *Daemon) setOwner(tid, agent string) {

@@ -19,11 +19,9 @@ import (
 // register with it and wait while another worker holds the screen; desktop
 // tools take the lease for themselves.
 
-var (
-	// leaseWait bounds how long a call waits for another worker's lease: past the longest lease.
-	leaseWait = 11 * time.Minute
-	leasePoll = 100 * time.Millisecond
-)
+// leasePoll is how often a waiting call asks again; it waits as long as the
+// lease lasts, until its own caller gives up.
+const leasePoll = 100 * time.Millisecond
 
 // autoLease is how long a desktop tool keeps the screen after its last call,
 // so a worker's next click or keystroke usually finds it still held.
@@ -61,18 +59,14 @@ func sleep(ctx context.Context, d time.Duration) error {
 //
 //nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
 func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error) {
-	deadline := time.Now().Add(leaseWait)
 	for {
 		m, err := screenCall(name, map[string]any{"meta": "screen_enter", "read": readOnly})
 		if err != nil {
 			return func() {}, nil //nolint:nilerr // The tool reports the unreachable daemon in its own words.
 		}
 		if m["screen_leased"] == true {
-			if time.Now().After(deadline) {
-				return nil, fmt.Errorf("%v (waited %s)", m["error"], leaseWait)
-			}
 			if err := sleep(ctx, leasePoll); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%v (%w)", m["error"], err)
 			}
 			continue
 		}
@@ -93,7 +87,6 @@ func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error
 //
 //nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
 func acquireScreen(ctx context.Context, name string, ttl time.Duration) error {
-	deadline := time.Now().Add(leaseWait)
 	for {
 		m, err := screenCall(name, map[string]any{"meta": "screen_acquire", "ttl_ms": ttl.Milliseconds()})
 		if err != nil {
@@ -105,16 +98,12 @@ func acquireScreen(ctx context.Context, name string, ttl time.Duration) error {
 		if e, ok := m["error"]; ok {
 			return fmt.Errorf("%v", e)
 		}
-		if time.Now().After(deadline) {
-			releaseScreen(name)
-			if h, _ := m["holder"].(string); h != "" {
-				return fmt.Errorf("screen lease not granted after %s: another worker (%s) holds it", leaseWait, h)
-			}
-			return fmt.Errorf("screen lease not granted after %s: %v browser calls of other workers are still running", leaseWait, m["busy"])
-		}
 		if err := sleep(ctx, leasePoll); err != nil {
-			releaseScreen(name)
-			return err
+			releaseScreen(name) // drop a pending request; a no-op for another holder's lease
+			if h, _ := m["holder"].(string); h != "" {
+				return fmt.Errorf("screen lease not granted: another worker (%s) holds it (%w)", h, err)
+			}
+			return fmt.Errorf("screen lease not granted: %v browser calls of other workers are still running (%w)", m["busy"], err)
 		}
 	}
 }
