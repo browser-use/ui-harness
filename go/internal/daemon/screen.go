@@ -38,6 +38,9 @@ type toolCall struct {
 	token   string // the client's own name for the call, to end it if the reply was lost
 }
 
+// maxEnded bounds the tokens of calls ended before their enter arrived.
+const maxEnded = 256
+
 type screen struct {
 	holder   string // client holding the lease, or waiting for it while calls drain
 	granted  bool
@@ -50,6 +53,7 @@ type screen struct {
 	owners   map[string]string // targetId -> owning agent
 	creating int               // Target.createTarget calls awaiting their reply
 	openers  map[string]string // targetId -> the tab that opened it, from Target events
+	ended    map[string]bool   // tokens ended before their enter arrived: that enter is refused
 }
 
 // alive is false only for a "pid:" identity whose process has exited (or whose PID was reused).
@@ -220,10 +224,23 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 		}
 		s.next++
 		token, _ := req["token"].(string)
+		if token != "" && s.ended[client+" "+token] {
+			delete(s.ended, client+" "+token)
+			return map[string]any{"error": "this call was already ended"}
+		}
 		s.calls[s.next] = toolCall{client, now, desktop, token}
 		return map[string]any{"call": s.next}
 	case "screen_exit": // by call id, or by the client's token when the enter reply was lost
 		token, _ := req["token"].(string)
+		found := false
+		defer func() {
+			if token != "" && !found { // the enter may still arrive: refuse it then
+				if len(s.ended) >= maxEnded || s.ended == nil {
+					s.ended = map[string]bool{}
+				}
+				s.ended[client+" "+token] = true
+			}
+		}()
 		for id, c := range s.calls {
 			if id != number(req["call"]) && (token == "" || c.token != token || c.client != client) {
 				continue
@@ -231,6 +248,7 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 			if c.desktop && c.client == holder {
 				s.until = later(s.until, now.Add(s.ttl)) // idle time counts from the action's end
 			}
+			found = true
 			delete(s.calls, id)
 		}
 		return map[string]any{"ok": true}
@@ -306,11 +324,14 @@ const reserveOwner = "daemon"
 
 // reserve marks an unowned tab as the daemon's, so no worker claims it between
 // the check and the daemon's action. Release it with setOwner(tid, "").
-func (d *Daemon) reserve(tid string) bool {
+func (d *Daemon) reserve(tid, opener string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if o := d.chainOwnerLocked(tid); o != "" && alive(o) { // a popup's owner too
-		return false
+	// A popup's owner too, by remembered links or by the opener the target list gives.
+	for _, t := range []string{tid, opener} {
+		if o := d.chainOwnerLocked(t); o != "" && alive(o) {
+			return false
+		}
 	}
 	if d.scr.owners == nil {
 		d.scr.owners = map[string]string{}
@@ -330,7 +351,7 @@ func (d *Daemon) ownerOfSessionLocked(sid *string) (owner string, known bool) {
 	if *sid == d.session {
 		tid, known = d.targetID, true
 	}
-	return d.scr.owners[tid], known
+	return d.chainOwnerLocked(tid), known
 }
 
 // eventOwnerLocked is the worker an event belongs to: by its session, or for a

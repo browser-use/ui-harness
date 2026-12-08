@@ -274,7 +274,7 @@ func (d *Daemon) attachFirstPage(ctx context.Context, replaces string, enableDom
 			return
 		}
 		for _, t := range targets {
-			if f(t) && d.reserve(t.TargetID) { // never another worker's tab
+			if f(t) && d.reserve(t.TargetID, t.OpenerID) { // never another worker's tab
 				pages = append(pages, t)
 				return
 			}
@@ -290,7 +290,7 @@ func (d *Daemon) attachFirstPage(ctx context.Context, replaces string, enableDom
 	if len(pages) == 0 && !recoverLocal && harnessOpenedInspect() {
 		// After permissions are granted the only tab is often chrome://inspect.
 		for _, t := range targets {
-			if isInspectTab(t) && d.reserve(t.TargetID) {
+			if isInspectTab(t) && d.reserve(t.TargetID, t.OpenerID) {
 				pages, takeOver = []Target{t}, t.TargetID
 				defer d.setOwner(t.TargetID, "") // the daemon's shared tab once adopted
 				break
@@ -371,7 +371,7 @@ func (d *Daemon) closeInspectTabs(ctx context.Context, targets []Target) {
 	d.mu.Unlock()
 	for _, t := range targets {
 		// Another worker's tab is never swept, even when it shows chrome://inspect.
-		if t.TargetID != own && isInspectTab(t) && d.reserve(t.TargetID) {
+		if t.TargetID != own && isInspectTab(t) && d.reserve(t.TargetID, t.OpenerID) {
 			if _, err := d.send(ctx, "Target.closeTarget", map[string]any{"targetId": t.TargetID}, ""); err != nil {
 				d.logf(fmt.Sprintf("close inspect tab %s: %v", t.TargetID, err))
 			} else {

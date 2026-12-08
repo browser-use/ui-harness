@@ -381,10 +381,10 @@ func TestDrainLeavesOtherWorkersEvents(t *testing.T) {
 func TestReservedTabIsNotClaimed(t *testing.T) {
 	d := New(Config{Name: "t"}, func(string) {})
 	d.setOwner("OWNED", "a")
-	if d.reserve("OWNED") {
+	if d.reserve("OWNED", "") {
 		t.Fatal("reserved a worker's tab")
 	}
-	if !d.reserve("INSPECT") {
+	if !d.reserve("INSPECT", "") {
 		t.Fatal("could not reserve an unowned tab")
 	}
 	if err := d.claimTab(t.Context(), "b", "INSPECT"); err == nil {
@@ -582,7 +582,7 @@ func TestReserveSkipsPopupsOfOwnedTabs(t *testing.T) {
 	d := New(Config{Name: "t"}, func(string) {})
 	d.setOwner("BTAB", "b")
 	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"POP","openerId":"BTAB"}}`), "")
-	if d.reserve("POP") {
+	if d.reserve("POP", "") {
 		t.Fatal("reserved b's popup")
 	}
 }
@@ -594,5 +594,37 @@ func TestEarlyPopupEventFollowsLaterClaim(t *testing.T) {
 	d.setOwner("OPENER", "b")
 	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
 		t.Fatalf("a drained b's early popup event: %v", out)
+	}
+}
+
+// An end by token that overtakes its enter makes the daemon refuse that enter.
+func TestTokenEndBeforeEnter(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	holder := self()
+	screenReq(d, "screen_acquire", holder, "ttl_ms", 50)
+	screenReq(d, "screen_exit", holder, "token", "late")
+	if r := screenReq(d, "screen_enter", holder, "desktop", true, "token", "late"); r["error"] == nil {
+		t.Fatalf("late enter registered after its end: %v", r)
+	}
+	if r := screenReq(d, "screen_release", holder); r["error"] != nil {
+		t.Fatalf("lease stuck: %v", r)
+	}
+}
+
+// Snapshot openers and popup sessions count for ownership too.
+func TestPopupOwnershipWithoutDiscovery(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.setOwner("BTAB", "b")
+	if d.reserve("POP", "BTAB") {
+		t.Fatal("reserved b's popup known only from the target list")
+	}
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"POP2","openerId":"LATER"}}`), "")
+	d.mu.Lock()
+	d.tabTargets["PS"] = "POP2"
+	d.mu.Unlock()
+	d.recordEvent("Runtime.consoleAPICalled", json.RawMessage(`{}`), "PS")
+	d.setOwner("LATER", "b")
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
+		t.Fatalf("a drained b's popup session events: %v", out)
 	}
 }
