@@ -176,6 +176,10 @@ func dialTabs(t *testing.T, d *Daemon) {
 			res := `{}`
 			switch m.Method {
 			case "Target.getTargetInfo":
+				if strings.Contains(string(data), `"NESTED"`) {
+					res = `{"targetInfo":{"targetId":"NESTED","type":"page","openerId":"POPUP"}}`
+					break
+				}
 				if strings.Contains(string(data), "FLAKY") {
 					_ = ws.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"id":%d,"error":{"code":-32000,"message":"Internal error"}}`, m.ID)))
 					continue
@@ -524,5 +528,32 @@ func TestTargetEventsStayWithTheirWorker(t *testing.T) {
 	}
 	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
 		t.Fatalf("a drained b's target events: %v", out)
+	}
+}
+
+// A popup of a popup belongs to the worker owning the first tab up the chain.
+func TestNestedPopupBelongsToTheChainsOwner(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d) // NESTED was opened by POPUP, which was opened by OWNED
+	d.setOwner("OWNED", "a")
+	if err := d.claimTab(t.Context(), "b", "NESTED"); err == nil {
+		t.Fatal("b claimed a popup of a's popup")
+	}
+	if err := d.claimTab(t.Context(), "a", "NESTED"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A popup reported with an owned opener is owned from then on, for its later events too.
+func TestPopupEventsKeepTheirOwner(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.setOwner("BTAB", "b")
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"POP","openerId":"BTAB"}}`), "")
+	d.recordEvent("Target.targetDestroyed", json.RawMessage(`{"targetId":"POP"}`), "")
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
+		t.Fatalf("a drained b's popup events: %v", out)
+	}
+	if d.ownerOf("POP") != "b" {
+		t.Fatalf("popup owner %q", d.ownerOf("POP"))
 	}
 }

@@ -446,6 +446,7 @@ func (d *Daemon) recordEvent(method string, params json.RawMessage, sid string) 
 	d.mu.Lock()
 	// The owner is kept with the event: a later detach forgets which tab the session showed.
 	owner, known := d.eventOwnerLocked(sp, params)
+	d.adoptPopupLocked(method, params, owner)
 	d.events = append(d.events, event{Method: method, Params: params, SessionID: sp, owner: owner, known: known})
 	if len(d.events) > bufSize {
 		d.events = d.events[len(d.events)-bufSize:]

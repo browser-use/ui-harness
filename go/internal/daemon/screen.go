@@ -359,6 +359,29 @@ func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) (owner st
 	return o, o != "" || p.TargetID == "" || d.scr.creating == 0
 }
 
+// adoptPopupLocked gives a tab Chrome reports with an owned opener to that
+// opener's owner, so its later events and popups stay with that worker. Caller holds d.mu.
+func (d *Daemon) adoptPopupLocked(method string, params json.RawMessage, owner string) {
+	if owner == "" || method != "Target.targetCreated" && method != "Target.targetInfoChanged" {
+		return
+	}
+	var p struct {
+		TargetInfo struct {
+			TargetID string `json:"targetId"`
+			OpenerID string `json:"openerId"`
+		} `json:"targetInfo"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.TargetInfo.OpenerID == "" || p.TargetInfo.TargetID == "" {
+		return
+	}
+	if d.scr.owners == nil {
+		d.scr.owners = map[string]string{}
+	}
+	if d.scr.owners[p.TargetInfo.TargetID] == "" {
+		d.scr.owners[p.TargetInfo.TargetID] = owner
+	}
+}
+
 // foreign is whether something owned by owner belongs to another live worker than agent.
 func foreign(owner, agent string) bool {
 	return owner != "" && owner != reserveOwner && owner != agent && alive(owner)
@@ -399,15 +422,25 @@ func (d *Daemon) claimTab(ctx context.Context, agent, tid string) error {
 		return ownedError(tid)
 	}
 	if d.cdp != nil {
-		info, err := d.targetInfo(ctx, tid)
-		if err != nil {
-			if strings.Contains(err.Error(), "No target with given id") {
-				return nil // a closed tab: the call fails, or recovers, on its own
+		// A popup, or a popup of a popup, belongs to the owner of the first owned tab up its opener chain.
+		for cur, depth := tid, 0; depth < 16; depth++ {
+			info, err := d.targetInfo(ctx, cur)
+			if err != nil {
+				if strings.Contains(err.Error(), "No target with given id") {
+					break // a closed tab: the call fails, or recovers, on its own
+				}
+				return fmt.Errorf("check tab %s: %w", tid, err) // without the opener, a popup's owner is unknown
 			}
-			return fmt.Errorf("check tab %s: %w", tid, err) // without the opener, a popup's owner is unknown
-		}
-		if o := d.ownerOf(info.OpenerID); info.OpenerID != "" && o != "" && o != agent {
-			return ownedError(tid)
+			if info.OpenerID == "" {
+				break
+			}
+			if o := d.ownerOf(info.OpenerID); o != "" {
+				if o != agent {
+					return ownedError(tid)
+				}
+				break
+			}
+			cur = info.OpenerID
 		}
 	}
 	if agent == "" {
