@@ -604,7 +604,7 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 	// While another worker holds the screen, nothing but reads reaches the browser.
 	if method, _ := req["method"].(string); meta == "set_session" || meta == "attach" ||
 		meta == "" && method != "Target.getTargets" && method != "Target.getTargetInfo" {
-		if refused := d.leaseGate(client, time.Now()); refused != nil {
+		if refused := d.leaseGate(client, number(req["tool_call"]), time.Now()); refused != nil {
 			return refused
 		}
 	}
@@ -886,7 +886,11 @@ func (d *Daemon) relay(ctx context.Context, req map[string]any, agent string) ma
 			sid = cur
 		}
 	}
-	tid := d.targetOf(method, params, sid)
+	tid, known := d.targetOf(method, params, sid)
+	if !known {
+		// Chrome's own words, so helpers re-attach as they do for a closed session.
+		return map[string]any{"error": sessionNotFound + ": the daemon did not open this session"}
+	}
 	if err := d.claimTab(ctx, agent, tid); err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -909,6 +913,15 @@ func (d *Daemon) relay(ctx context.Context, req map[string]any, agent string) ma
 			}
 		case "Target.closeTarget":
 			d.setOwner(tid, "")
+		case "Target.attachToTarget": // a session the daemon must know to check later calls on it
+			var r struct {
+				SessionID string `json:"sessionId"`
+			}
+			if json.Unmarshal(res, &r) == nil && r.SessionID != "" {
+				d.mu.Lock()
+				d.tabTargets[r.SessionID] = tid
+				d.mu.Unlock()
+			}
 		}
 		return map[string]any{"result": res}
 	}

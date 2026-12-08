@@ -79,8 +79,12 @@ func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error
 		if e, ok := m["error"]; ok {
 			return nil, fmt.Errorf("%v", e)
 		}
-		call := m["call"]
-		return func() { _, _ = screenCall(name, map[string]any{"meta": "screen_exit", "call": call}) }, nil
+		call, _ := m["call"].(float64)
+		helpers.SetToolCall(int64(call))
+		return func() {
+			helpers.SetToolCall(0)
+			_, _ = screenCall(name, map[string]any{"meta": "screen_exit", "call": call})
+		}, nil
 	}
 }
 
@@ -150,28 +154,16 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 			return nil, err
 		}
 	}
-	return holdScreen(name), nil
-}
-
-// holdScreen renews this process's lease until the returned func runs, so a
-// long native action never outlives it.
-func holdScreen(name string) func() {
-	stop := make(chan struct{})
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		tick := time.NewTicker(autoLease / 3)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tick.C:
-				_, _ = screenCall(name, map[string]any{"meta": "screen_acquire", "ttl_ms": autoLease.Milliseconds()})
-			}
-		}
-	}()
-	return func() { close(stop); <-ended }
+	// While the action runs it counts as a call of the holder, which keeps the lease.
+	m, err := screenCall(name, map[string]any{"meta": "screen_enter", "desktop": true})
+	if err != nil {
+		return nil, err
+	}
+	if e, ok := m["error"]; ok {
+		return nil, fmt.Errorf("%v", e)
+	}
+	call := m["call"]
+	return func() { _, _ = screenCall(name, map[string]any{"meta": "screen_exit", "call": call}) }, nil
 }
 
 type leaseInput struct {
@@ -219,7 +211,13 @@ func registerScreenTools(s *mcp.Server) {
 			if !ipc.Ping(name, time.Second) {
 				return nil, map[string]any{"held": false}, nil
 			}
-			releaseScreen(name)
+			m, err := screenCall(name, map[string]any{"meta": "screen_release"})
+			if err != nil {
+				return nil, nil, err
+			}
+			if e, ok := m["error"]; ok {
+				return nil, nil, fmt.Errorf("%v", e)
+			}
 			return nil, map[string]any{"held": false}, nil
 		}
 		return nil, nil, fmt.Errorf("action must be acquire or release: %q", input.Action)

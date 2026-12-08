@@ -179,6 +179,8 @@ func dialTabs(t *testing.T, d *Daemon) {
 				res = `{"targetInfo":{"targetId":"POPUP","type":"page","openerId":"OWNED"}}`
 			case "Target.createTarget":
 				res = `{"targetId":"NEW"}`
+			case "Target.attachToTarget":
+				res = `{"sessionId":"RAW"}`
 			case "Runtime.evaluate":
 				event := `{"method":"Page.javascriptDialogOpening","params":{"type":"alert","message":"hi"},"sessionId":"` + m.SessionID + `"}`
 				_ = ws.Write(ctx, websocket.MessageText, []byte(event))
@@ -264,13 +266,17 @@ func TestPendingLeaseAdmitsOnlyRunningCalls(t *testing.T) {
 	if r := screenReq(d, "screen_acquire", "hid"); r["granted"] != false {
 		t.Fatalf("acquire: %v", r)
 	}
-	create := func(client string) map[string]any {
-		return d.Handle(t.Context(), map[string]any{"method": "Target.createTarget", "params": map[string]any{"url": "about:blank"}, "client": client}, "").(map[string]any)
+	create := func(client string, call int) map[string]any {
+		return d.Handle(t.Context(), map[string]any{"method": "Target.createTarget", "params": map[string]any{"url": "about:blank"},
+			"client": client, "tool_call": call}, "").(map[string]any)
 	}
-	if r := create("running"); r["error"] != nil {
+	if r := create("running", 1); r["error"] != nil {
 		t.Fatalf("running call refused while it drains: %v", r)
 	}
-	if r := create("newcomer"); r["screen_leased"] != true {
+	if r := create("running", 0); r["screen_leased"] != true {
+		t.Fatalf("request outside the draining call passed a pending lease: %v", r)
+	}
+	if r := create("newcomer", 1); r["screen_leased"] != true {
 		t.Fatalf("new CDP request passed a pending lease: %v", r)
 	}
 }
@@ -287,5 +293,59 @@ func TestDialogsAreKeptPerTab(t *testing.T) {
 	}
 	if r := d.Handle(t.Context(), map[string]any{"meta": "pending_dialog", "session_id": s2}, "").(map[string]any); r["dialog"] != nil {
 		t.Fatalf("closed dialog still reported: %v", r)
+	}
+}
+
+// A session from a raw attach is owned like its tab; a session the daemon never opened is refused.
+func TestRawSessionsAreOwned(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	cdpCall := func(agent, method string, params map[string]any, sid string) map[string]any {
+		req := map[string]any{"method": method, "params": params, "agent": agent}
+		if sid != "" {
+			req["session_id"] = sid
+		}
+		return d.Handle(t.Context(), req, "").(map[string]any)
+	}
+	if r := cdpCall("a", "Target.attachToTarget", map[string]any{"targetId": "A_TAB", "flatten": true}, ""); r["error"] != nil {
+		t.Fatal(r)
+	}
+	if r := cdpCall("b", "Target.detachFromTarget", map[string]any{"sessionId": "RAW"}, ""); !strings.Contains(fmt.Sprint(r["error"]), "tab_owned") {
+		t.Fatalf("b detached a's raw session: %v", r)
+	}
+	if r := cdpCall("b", "DOM.getDocument", nil, "RAW"); !strings.Contains(fmt.Sprint(r["error"]), "tab_owned") {
+		t.Fatalf("b drove a's raw session: %v", r)
+	}
+	if r := cdpCall("a", "DOM.getDocument", nil, "RAW"); r["error"] != nil {
+		t.Fatalf("a's own raw session: %v", r)
+	}
+	if r := cdpCall("a", "DOM.getDocument", nil, "FOREIGN"); !strings.Contains(fmt.Sprint(r["error"]), sessionNotFound) {
+		t.Fatalf("unknown session: %v", r)
+	}
+}
+
+// A desktop action keeps the lease past its time and cannot be released under it.
+func TestDesktopActionHoldsTheLease(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	holder := self()
+	if r := screenReq(d, "screen_enter", "other", "desktop", true); r["error"] == nil {
+		t.Fatalf("desktop action without the lease: %v", r)
+	}
+	screenReq(d, "screen_acquire", holder, "ttl_ms", 50)
+	action := screenReq(d, "screen_enter", holder, "desktop", true)["call"]
+	time.Sleep(100 * time.Millisecond)
+	if r := screenReq(d, "screen_enter", "b"); r["screen_leased"] != true {
+		t.Fatalf("lease lapsed during a desktop action: %v", r)
+	}
+	if r := screenReq(d, "screen_release", holder); r["error"] == nil {
+		t.Fatalf("released during a desktop action: %v", r)
+	}
+	screenReq(d, "screen_exit", holder, "call", action)
+	if r := screenReq(d, "screen_enter", "b"); r["screen_leased"] != true {
+		t.Fatalf("lease ended with the action instead of after its idle time: %v", r)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if r := screenReq(d, "screen_enter", "b"); r["call"] == nil {
+		t.Fatalf("lease outlived its idle time: %v", r)
 	}
 }

@@ -64,6 +64,9 @@ func New(name string) *H {
 		// The daemon checks every request against the screen lease and tab owners.
 		req = maps.Clone(req)
 		req["client"], req["agent"] = ClientID(), agent
+		if call := toolCall.Load(); call != 0 {
+			req["tool_call"] = call
+		}
 		m, err := ipc.Call(name, timeout, req)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			label := req["method"]

@@ -32,8 +32,9 @@ const (
 )
 
 type toolCall struct {
-	client string
-	at     time.Time
+	client  string
+	at      time.Time
+	desktop bool // a desktop action of the holder: the lease lasts until it ends
 }
 
 type screen struct {
@@ -122,11 +123,21 @@ func later(a, b time.Time) time.Time {
 // holderLocked is the live lease holder (granted or draining), clearing an expired or dead one. Caller holds d.mu.
 func (d *Daemon) holderLocked(now time.Time) string {
 	s := &d.scr
-	if s.holder != "" && (now.After(s.until) || !alive(s.holder)) {
+	if s.holder != "" && (!alive(s.holder) || now.After(s.until) && !d.desktopBusyLocked(now)) {
 		d.logf(fmt.Sprintf("screen lease of %s ended (expired or exited)", s.holder))
 		s.holder, s.granted, s.until, s.ttl = "", false, time.Time{}, 0
 	}
 	return s.holder
+}
+
+// desktopBusyLocked is whether the holder's desktop action is still running. Caller holds d.mu.
+func (d *Daemon) desktopBusyLocked(now time.Time) bool {
+	for _, c := range d.scr.calls {
+		if c.desktop && c.client == d.scr.holder && now.Sub(c.at) <= staleCall {
+			return true
+		}
+	}
+	return false
 }
 
 // busyLocked counts live tool calls of clients other than client. Caller holds d.mu.
@@ -157,21 +168,17 @@ func (d *Daemon) accountChangedError(gen int) map[string]any {
 }
 
 // leaseGate refuses a CDP request while another client holds the lease. While
-// it waits for running calls to end, only clients with such a call get through.
-// Caller does not hold d.mu.
-func (d *Daemon) leaseGate(client string, now time.Time) map[string]any {
+// it waits for running tool calls to end, only requests made by those calls get
+// through. Caller does not hold d.mu.
+func (d *Daemon) leaseGate(client string, call int64, now time.Time) map[string]any {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	h := d.holderLocked(now)
 	if h == "" || h == client {
 		return nil
 	}
-	if !d.scr.granted {
-		for _, c := range d.scr.calls {
-			if c.client == client {
-				return nil
-			}
-		}
+	if c, ok := d.scr.calls[call]; ok && !d.scr.granted && c.client == client {
+		return nil
 	}
 	return leasedError(h)
 }
@@ -191,22 +198,30 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 	holder := d.holderLocked(now)
 	switch meta {
 	case "screen_enter": // a tool call starts
+		desktop := req["desktop"] == true
 		if holder != "" && holder != client {
 			return leasedError(holder)
 		}
+		if desktop && (holder != client || !s.granted) {
+			return map[string]any{"error": "a desktop action needs the screen lease"}
+		}
 		if seen, ok := s.seen[client]; !ok {
 			s.seen[client] = s.gen
-		} else if seen < s.gen && req["read"] != true { // reads let it re-check
+		} else if seen < s.gen && req["read"] != true && !desktop { // reads let it re-check
 			return d.accountChangedError(s.gen)
 		}
 		if holder == client && s.granted {
 			s.until = later(s.until, now.Add(s.ttl))
 		}
 		s.next++
-		s.calls[s.next] = toolCall{client, now}
+		s.calls[s.next] = toolCall{client, now, desktop}
 		return map[string]any{"call": s.next}
 	case "screen_exit":
-		delete(s.calls, number(req["call"]))
+		id := number(req["call"])
+		if c, ok := s.calls[id]; ok && c.desktop && c.client == holder {
+			s.until = later(s.until, now.Add(s.ttl)) // idle time counts from the action's end
+		}
+		delete(s.calls, id)
 		return map[string]any{"ok": true}
 	case "screen_acquire": // polled until granted
 		if holder != "" && holder != client {
@@ -238,6 +253,9 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 		}
 		return map[string]any{"granted": true, "until_ms": s.until.UnixMilli()}
 	case "screen_release":
+		if holder == client && d.desktopBusyLocked(now) {
+			return map[string]any{"error": "a desktop action of this worker is still running; release after it ends"}
+		}
 		if holder == client {
 			s.holder, s.granted, s.until, s.ttl = "", false, time.Time{}, 0
 			d.logf("screen lease released by " + client)
@@ -328,32 +346,31 @@ func (d *Daemon) claimTab(ctx context.Context, agent, tid string) error {
 	return nil
 }
 
-// targetOf is the tab a relayed request acts on.
-func (d *Daemon) targetOf(method string, params any, sid string) string {
+// targetOf is the tab a relayed request acts on; ok is false for a session
+// the daemon did not open, whose tab, and so owner, is unknown.
+func (d *Daemon) targetOf(method string, params any, sid string) (tid string, ok bool) {
 	if strings.HasPrefix(method, "Target.") {
 		switch method {
 		case "Target.getTargets", "Target.getTargetInfo", "Target.createTarget", "Target.setDiscoverTargets":
-			return ""
+			return "", true
 		}
 		p, _ := params.(map[string]any)
 		if tid, _ := p["targetId"].(string); tid != "" {
-			return tid
+			return tid, true
 		}
 		// detachFromTarget and sendMessageToTarget name a session instead.
 		sid, _ = p["sessionId"].(string)
-		if sid == "" {
-			return ""
-		}
 	}
 	if sid == "" {
-		return ""
+		return "", true
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if sid == d.session {
-		return d.targetID
+		return d.targetID, true
 	}
-	return d.tabTargets[sid]
+	tid, ok = d.tabTargets[sid]
+	return tid, ok
 }
 
 // dialogError reports a native dialog that blocks a call on its tab.

@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/browser-use/ui-harness/go/internal/admin"
+	"github.com/browser-use/ui-harness/go/internal/ipc"
 )
 
 type batchInput struct {
@@ -134,6 +135,15 @@ func registerBatchTools(s *mcp.Server) {
 					return nil, err
 				}
 			}
+			name := input.Browser
+			if name == "" {
+				name = ipc.Name()
+			}
+			exit, err := enterScreen(ctx, name, true)
+			if err != nil {
+				return nil, err
+			}
+			defer exit()
 			args, err := json.Marshal(map[string]string{"browser": input.Browser, "tab": input.Tab})
 			if err != nil {
 				return nil, err
