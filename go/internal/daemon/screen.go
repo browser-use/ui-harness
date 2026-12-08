@@ -310,22 +310,24 @@ func (d *Daemon) reserve(tid string) bool {
 	return true
 }
 
-// ownerOfSessionLocked is the worker owning the tab session sid shows ("" if none). Caller holds d.mu.
-func (d *Daemon) ownerOfSessionLocked(sid *string) string {
+// ownerOfSessionLocked is the worker owning the tab session sid shows ("" if
+// none); known is false for a session the daemon has not mapped yet, such as
+// one whose attach reply has not arrived. Caller holds d.mu.
+func (d *Daemon) ownerOfSessionLocked(sid *string) (owner string, known bool) {
 	if sid == nil {
-		return ""
+		return "", true
 	}
-	tid := d.tabTargets[*sid]
+	tid, known := d.tabTargets[*sid]
 	if *sid == d.session {
-		tid = d.targetID
+		tid, known = d.targetID, true
 	}
-	return d.scr.owners[tid]
+	return d.scr.owners[tid], known
 }
 
 // eventOwnerLocked is the worker an event belongs to: by its session, or for a
 // browser-level Target event (such as a non-flat session's message), by the
 // session or tab it names. Caller holds d.mu.
-func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) string {
+func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) (owner string, known bool) {
 	if sid != nil {
 		return d.ownerOfSessionLocked(sid)
 	}
@@ -337,17 +339,17 @@ func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) string {
 		} `json:"targetInfo"`
 	}
 	if json.Unmarshal(params, &p) != nil {
-		return ""
+		return "", true
 	}
 	if p.SessionID != "" {
-		if o := d.ownerOfSessionLocked(&p.SessionID); o != "" {
-			return o
+		if o, known := d.ownerOfSessionLocked(&p.SessionID); o != "" || !known {
+			return o, known
 		}
 	}
 	if p.TargetID == "" {
 		p.TargetID = p.TargetInfo.TargetID
 	}
-	return d.scr.owners[p.TargetID]
+	return d.scr.owners[p.TargetID], true
 }
 
 // foreign is whether something owned by owner belongs to another live worker than agent.

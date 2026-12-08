@@ -470,6 +470,9 @@ func TestEventBeforeAttachReplyIsOwned(t *testing.T) {
 	d := New(Config{Name: "t"}, func(string) {})
 	d.setOwner("TB", "b")
 	d.recordEvent("Runtime.consoleAPICalled", json.RawMessage(`{}`), "SB") // before the attach reply
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
+		t.Fatalf("a drained an event of a session not mapped yet: %v", out)
+	}
 	d.mu.Lock()
 	d.tabTargets["SB"] = "TB"
 	d.mu.Unlock()

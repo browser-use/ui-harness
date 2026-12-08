@@ -78,6 +78,7 @@ type event struct {
 	Params    json.RawMessage `json:"params"`
 	SessionID *string         `json:"session_id"`
 	owner     string          // worker owning the event's tab when it was recorded
+	known     bool            // whether its session was mapped then; if not, resolved when drained
 }
 
 type Daemon struct {
@@ -444,7 +445,8 @@ func (d *Daemon) recordEvent(method string, params json.RawMessage, sid string) 
 	}
 	d.mu.Lock()
 	// The owner is kept with the event: a later detach forgets which tab the session showed.
-	d.events = append(d.events, event{Method: method, Params: params, SessionID: sp, owner: d.eventOwnerLocked(sp, params)})
+	owner, known := d.eventOwnerLocked(sp, params)
+	d.events = append(d.events, event{Method: method, Params: params, SessionID: sp, owner: owner, known: known})
 	if len(d.events) > bufSize {
 		d.events = d.events[len(d.events)-bufSize:]
 	}
@@ -628,11 +630,12 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		var out, kept []event
 		for _, e := range d.events {
 			// Events of another worker's tab stay for that worker.
-			owner := e.owner
-			if owner == "" { // recorded before its session was known, such as during the attach
-				owner = d.eventOwnerLocked(e.SessionID, e.Params)
+			owner, known := e.owner, e.known
+			if !known { // recorded before its session was mapped, such as during the attach
+				owner, known = d.eventOwnerLocked(e.SessionID, e.Params)
 			}
-			if (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !foreign(owner, agent) {
+			// An event of a session not mapped yet waits until its owner is known.
+			if known && (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !foreign(owner, agent) {
 				out = append(out, e)
 			} else {
 				kept = append(kept, e) // other sessions' events stay for their own snippets
