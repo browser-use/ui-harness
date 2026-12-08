@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -61,8 +63,12 @@ func sleep(ctx context.Context, d time.Duration) error {
 func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error) {
 	for {
 		m, err := screenCall(name, map[string]any{"meta": "screen_enter", "read": readOnly})
+		if unreachable(err) || errors.Is(err, errNoLease) {
+			// Nothing to share, or a daemon from before the lease: the tool runs as it did.
+			return func() {}, nil
+		}
 		if err != nil {
-			return func() {}, nil //nolint:nilerr // The tool reports the unreachable daemon in its own words.
+			return nil, err
 		}
 		if m["screen_leased"] == true {
 			if err := sleep(ctx, leasePoll); err != nil {
@@ -77,7 +83,7 @@ func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error
 		helpers.SetToolCall(int64(call))
 		return func() {
 			helpers.SetToolCall(0)
-			_, _ = screenCall(name, map[string]any{"meta": "screen_exit", "call": call})
+			exitCall(name, call)
 		}, nil
 	}
 }
@@ -151,8 +157,44 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 	if e, ok := m["error"]; ok {
 		return nil, fmt.Errorf("%v", e)
 	}
+	// A heartbeat keeps the action registered however long it runs; if the end
+	// is lost, the daemon drops it once the heartbeat stops.
 	call := m["call"]
-	return func() { _, _ = screenCall(name, map[string]any{"meta": "screen_exit", "call": call}) }, nil
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(5 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				_, _ = screenCall(name, map[string]any{"meta": "screen_beat", "call": call})
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-stopped
+		exitCall(name, call)
+	}, nil
+}
+
+// exitCall ends a registered call, retrying briefly: a lost end holds up other workers.
+func exitCall(name string, call any) {
+	for range 3 {
+		if _, err := screenCall(name, map[string]any{"meta": "screen_exit", "call": call}); err == nil || unreachable(err) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// unreachable is a daemon that is not running, as opposed to one that failed to answer.
+func unreachable(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" || errors.Is(err, fs.ErrNotExist)
 }
 
 type leaseInput struct {

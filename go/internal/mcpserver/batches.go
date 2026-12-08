@@ -129,21 +129,22 @@ func registerBatchTools(s *mcp.Server) {
 		if err := ctx.Err(); err != nil {
 			return nil, batchPage{}, err
 		}
+		// Every page, cached ones too, waits for a lease and needs a current account.
+		if input.Browser == "" {
+			if err := ensureDaemon(); err != nil {
+				return nil, batchPage{}, err
+			}
+		}
+		name := input.Browser
+		if name == "" {
+			name = ipc.Name()
+		}
+		exit, err := enterScreen(ctx, name, false) // it consumes events, so not a re-check read
+		if err != nil {
+			return nil, batchPage{}, err
+		}
+		defer exit()
 		page, err := events.page(input.batchInput, func() (any, error) {
-			if input.Browser == "" {
-				if err := ensureDaemon(); err != nil {
-					return nil, err
-				}
-			}
-			name := input.Browser
-			if name == "" {
-				name = ipc.Name()
-			}
-			exit, err := enterScreen(ctx, name, false) // it consumes events, so not a re-check read
-			if err != nil {
-				return nil, err
-			}
-			defer exit()
 			args, err := json.Marshal(map[string]string{"browser": input.Browser, "tab": input.Tab})
 			if err != nil {
 				return nil, err

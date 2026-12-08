@@ -23,6 +23,9 @@ import (
 // that is such a process loses its lease and tabs when the process exits.
 
 const (
+	// desktopBeat is how long a desktop action stays registered without a
+	// heartbeat from its process (which sends one every few seconds).
+	desktopBeat = 30 * time.Second
 	// staleCall drops a tool call whose client never reported its end, so a
 	// lease cannot wait on it forever.
 	staleCall = 15 * time.Minute
@@ -123,7 +126,7 @@ func later(a, b time.Time) time.Time {
 // holderLocked is the live lease holder (granted or draining), clearing an expired or dead one. Caller holds d.mu.
 func (d *Daemon) holderLocked(now time.Time) string {
 	s := &d.scr
-	if s.holder != "" && (!alive(s.holder) || now.After(s.until) && !d.desktopBusyLocked()) {
+	if s.holder != "" && (!alive(s.holder) || now.After(s.until) && !d.desktopBusyLocked(now)) {
 		d.logf(fmt.Sprintf("screen lease of %s ended (expired or exited)", s.holder))
 		s.holder, s.granted, s.until, s.ttl = "", false, time.Time{}, 0
 	}
@@ -131,9 +134,9 @@ func (d *Daemon) holderLocked(now time.Time) string {
 }
 
 // desktopBusyLocked is whether the holder's desktop action is still running. Caller holds d.mu.
-func (d *Daemon) desktopBusyLocked() bool {
+func (d *Daemon) desktopBusyLocked(now time.Time) bool {
 	for _, c := range d.scr.calls {
-		if c.desktop && c.client == d.scr.holder {
+		if c.desktop && c.client == d.scr.holder && now.Sub(c.at) <= desktopBeat {
 			return true
 		}
 	}
@@ -144,8 +147,13 @@ func (d *Daemon) desktopBusyLocked() bool {
 func (d *Daemon) busyLocked(client string, now time.Time) int {
 	n := 0
 	for id, c := range d.scr.calls {
-		// A desktop action is never stale: the native call still drives the screen.
-		if !c.desktop && now.Sub(c.at) > staleCall || !alive(c.client) {
+		// A desktop action stays while its heartbeat comes, however long it runs;
+		// a lost end then frees the lease within desktopBeat.
+		limit := staleCall
+		if c.desktop {
+			limit = desktopBeat
+		}
+		if now.Sub(c.at) > limit || !alive(c.client) {
 			delete(d.scr.calls, id)
 			continue
 		}
@@ -224,6 +232,13 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 		}
 		delete(s.calls, id)
 		return map[string]any{"ok": true}
+	case "screen_beat": // a desktop action is still running
+		if c, ok := s.calls[number(req["call"])]; ok && c.client == client && c.desktop {
+			c.at = now
+			s.calls[number(req["call"])] = c
+			return map[string]any{"ok": true}
+		}
+		return map[string]any{"error": "no such desktop action"}
 	case "screen_acquire": // polled until granted
 		if holder != "" && holder != client {
 			return map[string]any{"granted": false, "holder": holder}
@@ -254,7 +269,7 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 		}
 		return map[string]any{"granted": true, "until_ms": s.until.UnixMilli()}
 	case "screen_release":
-		if holder == client && d.desktopBusyLocked() {
+		if holder == client && d.desktopBusyLocked(now) {
 			return map[string]any{"error": "a desktop action of this worker is still running; release after it ends"}
 		}
 		if holder == client {
@@ -309,17 +324,21 @@ func (d *Daemon) reserve(tid string) bool {
 	return true
 }
 
-// foreignLocked is whether session sid shows a tab another live worker owns. Caller holds d.mu.
-func (d *Daemon) foreignLocked(sid *string, agent string) bool {
+// ownerOfSessionLocked is the worker owning the tab session sid shows ("" if none). Caller holds d.mu.
+func (d *Daemon) ownerOfSessionLocked(sid *string) string {
 	if sid == nil {
-		return false
+		return ""
 	}
 	tid := d.tabTargets[*sid]
 	if *sid == d.session {
 		tid = d.targetID
 	}
-	o := d.scr.owners[tid]
-	return o != "" && o != agent && alive(o)
+	return d.scr.owners[tid]
+}
+
+// foreign is whether something owned by owner belongs to another live worker than agent.
+func foreign(owner, agent string) bool {
+	return owner != "" && owner != reserveOwner && owner != agent && alive(owner)
 }
 
 func (d *Daemon) setOwner(tid, agent string) {

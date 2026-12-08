@@ -77,6 +77,7 @@ type event struct {
 	Method    string          `json:"method"`
 	Params    json.RawMessage `json:"params"`
 	SessionID *string         `json:"session_id"`
+	owner     string          // worker owning the event's tab when it was recorded
 }
 
 type Daemon struct {
@@ -438,7 +439,8 @@ func (d *Daemon) recordEvent(method string, params json.RawMessage, sid string) 
 		params = json.RawMessage("{}")
 	}
 	d.mu.Lock()
-	d.events = append(d.events, event{Method: method, Params: params, SessionID: sp})
+	// The owner is kept with the event: a later detach forgets which tab the session showed.
+	d.events = append(d.events, event{Method: method, Params: params, SessionID: sp, owner: d.ownerOfSessionLocked(sp)})
 	if len(d.events) > bufSize {
 		d.events = d.events[len(d.events)-bufSize:]
 	}
@@ -611,7 +613,7 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		}
 	}
 	switch meta {
-	case "screen_enter", "screen_exit", "screen_acquire", "screen_release", "screen_status", "account_changed", "account_ack":
+	case "screen_enter", "screen_exit", "screen_beat", "screen_acquire", "screen_release", "screen_status", "account_changed", "account_ack":
 		return d.handleScreen(meta, req)
 	case "ping":
 		return map[string]any{"pong": true, "pid": os.Getpid(), "browser_kind": d.cfg.Kind}
@@ -622,7 +624,7 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		var out, kept []event
 		for _, e := range d.events {
 			// Events of another worker's tab stay for that worker.
-			if (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !d.foreignLocked(e.SessionID, agent) {
+			if (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !foreign(e.owner, agent) {
 				out = append(out, e)
 			} else {
 				kept = append(kept, e) // other sessions' events stay for their own snippets

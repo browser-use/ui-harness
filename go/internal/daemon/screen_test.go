@@ -394,14 +394,40 @@ func TestLongDesktopActionKeepsTheLease(t *testing.T) {
 	holder := self()
 	screenReq(d, "screen_acquire", holder, "ttl_ms", 50)
 	id := number(screenReq(d, "screen_enter", holder, "desktop", true)["call"])
-	d.mu.Lock()
-	c := d.scr.calls[id]
-	c.at = time.Now().Add(-2 * staleCall)
-	d.scr.calls[id] = c
-	d.mu.Unlock()
+	age := func(by time.Duration) {
+		d.mu.Lock()
+		c := d.scr.calls[id]
+		c.at = time.Now().Add(-by)
+		d.scr.calls[id] = c
+		d.mu.Unlock()
+	}
+	age(2 * staleCall)                              // started long ago...
+	screenReq(d, "screen_beat", holder, "call", id) // ...and still beating
 	time.Sleep(100 * time.Millisecond)
 	if r := screenReq(d, "screen_enter", "b"); r["screen_leased"] != true {
 		t.Fatalf("long desktop action lost the lease: %v", r)
+	}
+	// Its end is lost: once the heartbeat stops, the lease is free again.
+	age(2 * desktopBeat)
+	if r := screenReq(d, "screen_enter", "b"); r["call"] == nil {
+		t.Fatalf("lost desktop end still holds the lease: %v", r)
+	}
+}
+
+// An event keeps the owner its tab had, even after the session detaches.
+func TestDrainAfterDetachKeepsOwnership(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.mu.Lock()
+	d.tabTargets["SB"] = "TB"
+	d.mu.Unlock()
+	d.setOwner("TB", "b")
+	d.recordEvent("Network.requestWillBeSent", json.RawMessage(`{}`), "SB")
+	d.recordEvent("Target.detachedFromTarget", json.RawMessage(`{"sessionId":"SB"}`), "")
+	out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event)
+	for _, e := range out {
+		if e.SessionID != nil && *e.SessionID == "SB" {
+			t.Fatalf("a drained b's event after b's session detached: %v", out)
+		}
 	}
 }
 
