@@ -29,11 +29,17 @@ Use it with the Codex agent, in the CLI or the app, in place of or beside Codex'
 
 ## Work with agents
 
-> Open Apple Passwords, unlock it, and sign me in to my dashboard with the saved login.
+Browser use:
 
-> Copy the invoice total from the PDF in Preview into the billing form in Chrome.
+> Open our staging dashboard in my Chrome, open the newest card that has a video, play it, scrub to the middle, go fullscreen and back, and tell me which player controls work and whether the console shows any errors.
 
-> Test our staging sign-in with my passkey in Safari and tell me where it breaks.
+Computer use:
+
+> Open Apple Passwords on my hosted Mac Mini, unlock it with the Mac's login password from Infisical (piped in, never shown), then search for "browser-use" and tell me which saved logins match. Don't open any of them.
+
+Both together:
+
+> Open my X drafts in Chrome, start a new post, and type this text into it like a person would, one key at a time, with the emoji from the emoji picker. Save it as a draft and don't post it: "Introducing: UI Harness…"
 
 Passwords never have to pass through the model: a small client on your Mac can supply them as a concealed paste ([agent guide](go/internal/assets/SKILL.md)).
 
