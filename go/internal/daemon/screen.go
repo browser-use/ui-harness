@@ -48,6 +48,7 @@ type screen struct {
 	seen     map[string]int    // client -> account generation it last confirmed
 	owners   map[string]string // targetId -> owning agent
 	creating int               // Target.createTarget calls awaiting their reply
+	openers  map[string]string // targetId -> the tab that opened it, from Target events
 }
 
 // alive is false only for a "pid:" identity whose process has exited (or whose PID was reused).
@@ -351,18 +352,16 @@ func (d *Daemon) eventOwnerLocked(sid *string, params json.RawMessage) (owner st
 	if p.TargetID == "" {
 		p.TargetID = p.TargetInfo.TargetID
 	}
-	o := d.scr.owners[p.TargetID]
-	if o == "" && p.TargetInfo.OpenerID != "" { // a popup belongs to its opener's owner
-		o = d.scr.owners[p.TargetInfo.OpenerID]
-	}
+	o := d.chainOwnerLocked(p.TargetID) // a popup belongs to its opener's owner
 	// A tab may be named before the reply that gives it to its creator.
 	return o, o != "" || p.TargetID == "" || d.scr.creating == 0
 }
 
-// adoptPopupLocked gives a tab Chrome reports with an owned opener to that
-// opener's owner, so its later events and popups stay with that worker. Caller holds d.mu.
-func (d *Daemon) adoptPopupLocked(method string, params json.RawMessage, owner string) {
-	if owner == "" || method != "Target.targetCreated" && method != "Target.targetInfoChanged" {
+// noteOpenerLocked remembers which tab opened a tab Chrome reports, so a
+// popup's events follow the owner up its opener chain, even an owner assigned
+// later. Caller holds d.mu.
+func (d *Daemon) noteOpenerLocked(method string, params json.RawMessage) {
+	if method != "Target.targetCreated" && method != "Target.targetInfoChanged" {
 		return
 	}
 	var p struct {
@@ -374,12 +373,21 @@ func (d *Daemon) adoptPopupLocked(method string, params json.RawMessage, owner s
 	if json.Unmarshal(params, &p) != nil || p.TargetInfo.OpenerID == "" || p.TargetInfo.TargetID == "" {
 		return
 	}
-	if d.scr.owners == nil {
-		d.scr.owners = map[string]string{}
+	if d.scr.openers == nil {
+		d.scr.openers = map[string]string{}
 	}
-	if d.scr.owners[p.TargetInfo.TargetID] == "" {
-		d.scr.owners[p.TargetInfo.TargetID] = owner
+	d.scr.openers[p.TargetInfo.TargetID] = p.TargetInfo.OpenerID
+}
+
+// chainOwnerLocked is the owner of tid or of the first owned tab up its opener chain. Caller holds d.mu.
+func (d *Daemon) chainOwnerLocked(tid string) string {
+	for depth := 0; tid != "" && depth < 16; depth++ {
+		if o := d.scr.owners[tid]; o != "" {
+			return o
+		}
+		tid = d.scr.openers[tid]
 	}
+	return ""
 }
 
 // foreign is whether something owned by owner belongs to another live worker than agent.

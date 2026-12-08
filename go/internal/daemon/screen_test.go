@@ -544,16 +544,19 @@ func TestNestedPopupBelongsToTheChainsOwner(t *testing.T) {
 	}
 }
 
-// A popup reported with an owned opener is owned from then on, for its later events too.
+// Popup events follow the owner up the opener chain, even one assigned after they were recorded.
 func TestPopupEventsKeepTheirOwner(t *testing.T) {
 	d := New(Config{Name: "t"}, func(string) {})
-	d.setOwner("BTAB", "b")
-	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"POP","openerId":"BTAB"}}`), "")
-	d.recordEvent("Target.targetDestroyed", json.RawMessage(`{"targetId":"POP"}`), "")
+	d.scr.creating = 1 // b's createTarget for T is in flight
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"P","openerId":"T"}}`), "")
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"Q","openerId":"P","url":"https://secret"}}`), "")
+	d.setOwner("T", "b")
+	d.scr.creating = 0
+	d.recordEvent("Target.targetDestroyed", json.RawMessage(`{"targetId":"Q"}`), "")
 	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
 		t.Fatalf("a drained b's popup events: %v", out)
 	}
-	if d.ownerOf("POP") != "b" {
-		t.Fatalf("popup owner %q", d.ownerOf("POP"))
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "b"}, "").(map[string]any)["events"].([]event); len(out) != 3 {
+		t.Fatalf("b's popup events: %v", out)
 	}
 }

@@ -163,12 +163,12 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 }
 
 // exitCall ends a registered call. Until the daemon has it, the call holds up
-// other workers, so a failed end is retried in the background for as long as
-// this process lives (its exit ends the call anyway).
+// other workers, so a failed end, even a failed dial, is retried in the
+// background for as long as this process lives (its exit ends the call anyway).
 func exitCall(name string, call any) {
 	try := func() bool {
 		_, err := screenCall(name, map[string]any{"meta": "screen_exit", "call": call})
-		return err == nil || unreachable(err)
+		return err == nil || errors.Is(err, errNoLease)
 	}
 	if try() {
 		return
