@@ -632,8 +632,13 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		for _, e := range d.events {
 			// Events of another worker's tab stay for that worker.
 			owner, known := e.owner, e.known
-			if !known { // recorded before its session was mapped, such as during the attach
-				owner, known = d.eventOwnerLocked(e.SessionID, e.Params)
+			// Recorded before its session was mapped (during the attach), or with no
+			// owner then: an owner known now, such as a popup's opener claimed since, wins.
+			if !known || owner == "" {
+				now, nowKnown := d.eventOwnerLocked(e.SessionID, e.Params)
+				if !known || nowKnown && now != "" { // a detached session stays as recorded
+					owner, known = now, nowKnown
+				}
 			}
 			// An event of a session not mapped yet waits until its owner is known.
 			if known && (only == "" || e.SessionID != nil && *e.SessionID == only) && strings.HasPrefix(e.Method, prefix) && !foreign(owner, agent) {

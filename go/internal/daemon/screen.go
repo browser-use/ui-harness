@@ -34,7 +34,8 @@ const (
 type toolCall struct {
 	client  string
 	at      time.Time
-	desktop bool // a desktop action of the holder: the lease lasts until it ends
+	desktop bool   // a desktop action of the holder: the lease lasts until it ends
+	token   string // the client's own name for the call, to end it if the reply was lost
 }
 
 type screen struct {
@@ -218,14 +219,20 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 			s.until = later(s.until, now.Add(s.ttl))
 		}
 		s.next++
-		s.calls[s.next] = toolCall{client, now, desktop}
+		token, _ := req["token"].(string)
+		s.calls[s.next] = toolCall{client, now, desktop, token}
 		return map[string]any{"call": s.next}
-	case "screen_exit":
-		id := number(req["call"])
-		if c, ok := s.calls[id]; ok && c.desktop && c.client == holder {
-			s.until = later(s.until, now.Add(s.ttl)) // idle time counts from the action's end
+	case "screen_exit": // by call id, or by the client's token when the enter reply was lost
+		token, _ := req["token"].(string)
+		for id, c := range s.calls {
+			if id != number(req["call"]) && (token == "" || c.token != token || c.client != client) {
+				continue
+			}
+			if c.desktop && c.client == holder {
+				s.until = later(s.until, now.Add(s.ttl)) // idle time counts from the action's end
+			}
+			delete(s.calls, id)
 		}
-		delete(s.calls, id)
 		return map[string]any{"ok": true}
 	case "screen_acquire": // polled until granted
 		if holder != "" && holder != client {
@@ -302,7 +309,7 @@ const reserveOwner = "daemon"
 func (d *Daemon) reserve(tid string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if o := d.scr.owners[tid]; o != "" && alive(o) {
+	if o := d.chainOwnerLocked(tid); o != "" && alive(o) { // a popup's owner too
 		return false
 	}
 	if d.scr.owners == nil {

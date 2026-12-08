@@ -560,3 +560,39 @@ func TestPopupEventsKeepTheirOwner(t *testing.T) {
 		t.Fatalf("b's popup events: %v", out)
 	}
 }
+
+// A desktop call whose enter reply was lost is ended by the client's token.
+func TestLostDesktopEnterReplyEndsByToken(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	holder := self()
+	screenReq(d, "screen_acquire", holder, "ttl_ms", 50)
+	screenReq(d, "screen_enter", holder, "desktop", true, "token", "tok") // reply lost
+	screenReq(d, "screen_exit", "intruder", "token", "tok")               // not its call
+	if r := screenReq(d, "screen_release", holder); r["error"] == nil {
+		t.Fatal("another client ended the call")
+	}
+	screenReq(d, "screen_exit", holder, "token", "tok")
+	if r := screenReq(d, "screen_release", holder); r["error"] != nil {
+		t.Fatalf("call still held after its token ended it: %v", r)
+	}
+}
+
+// The daemon never reserves a popup of a live worker's tab.
+func TestReserveSkipsPopupsOfOwnedTabs(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.setOwner("BTAB", "b")
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"POP","openerId":"BTAB"}}`), "")
+	if d.reserve("POP") {
+		t.Fatal("reserved b's popup")
+	}
+}
+
+// An early popup event, unowned when recorded, goes to its opener's owner claimed since.
+func TestEarlyPopupEventFollowsLaterClaim(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	d.recordEvent("Target.targetCreated", json.RawMessage(`{"targetInfo":{"targetId":"POP","openerId":"OPENER","url":"https://secret"}}`), "")
+	d.setOwner("OPENER", "b")
+	if out := d.Handle(t.Context(), map[string]any{"meta": "drain_events", "agent": "a"}, "").(map[string]any)["events"].([]event); len(out) != 0 {
+		t.Fatalf("a drained b's early popup event: %v", out)
+	}
+}

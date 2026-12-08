@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,7 +84,7 @@ func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error
 		helpers.SetToolCall(name, int64(call))
 		return func() {
 			helpers.SetToolCall(name, 0)
-			exitCall(name, call)
+			exitCall(name, map[string]any{"call": call})
 		}, nil
 	}
 }
@@ -151,23 +152,29 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 	}
 	// While the action runs it counts as a call of the holder, which keeps the
 	// lease for as long as it runs, or until this process exits.
-	m, err := screenCall(name, map[string]any{"meta": "screen_enter", "desktop": true})
+	token := rand.Text()
+	m, err := screenCall(name, map[string]any{"meta": "screen_enter", "desktop": true, "token": token})
 	if err != nil {
+		// The daemon may have registered it with the reply lost: end it by its token.
+		exitCall(name, map[string]any{"token": token})
 		return nil, err
 	}
 	if e, ok := m["error"]; ok {
 		return nil, fmt.Errorf("%v", e)
 	}
-	call := m["call"]
-	return func() { exitCall(name, call) }, nil
+	return func() { exitCall(name, map[string]any{"call": m["call"]}) }, nil
 }
 
 // exitCall ends a registered call. Until the daemon has it, the call holds up
 // other workers, so a failed end, even a failed dial, is retried in the
 // background for as long as this process lives (its exit ends the call anyway).
-func exitCall(name string, call any) {
+func exitCall(name string, ref map[string]any) {
 	try := func() bool {
-		_, err := screenCall(name, map[string]any{"meta": "screen_exit", "call": call})
+		req := map[string]any{"meta": "screen_exit"}
+		for k, v := range ref {
+			req[k] = v
+		}
+		_, err := screenCall(name, req)
 		return err == nil || errors.Is(err, errNoLease)
 	}
 	if try() {
