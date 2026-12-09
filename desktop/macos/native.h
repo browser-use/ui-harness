@@ -31,4 +31,6 @@ int cu_scroll_units(int pid, double x, double y, int dx, int dy, int pixels);
 void cu_cursor_run(void);
 void cu_cursor_move(double x, double y);
 void cu_cursor_click(double x, double y);
-void cu_cursor_drag(double x, double y, double toX, double toY);
+void cu_cursor_slide(double x, double y);
+double cu_cursor_progress(double t);
+int cu_drag_glide(int pid, double x, double y, double endX, double endY);

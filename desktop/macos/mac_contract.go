@@ -699,7 +699,10 @@ func (d *desktop) drag(_ context.Context, in dragInput) (status, error) {
 		return status{}, err
 	}
 	return editLocked(pid, false, func() C.int {
-		cursorDrag(x, y, endX, endY)
+		if agentCursor {
+			cursorMove(x, y)
+			return C.cu_drag_glide(C.int(pid), C.double(x), C.double(y), C.double(endX), C.double(endY))
+		}
 		return C.cu_drag(C.int(pid), C.double(x), C.double(y), C.double(endX), C.double(endY))
 	})
 }

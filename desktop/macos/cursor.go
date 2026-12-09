@@ -36,12 +36,6 @@ func cursorClick(x, y float64) {
 	}
 }
 
-func cursorDrag(x, y, toX, toY float64) {
-	if agentCursor {
-		C.cu_cursor_drag(C.double(x), C.double(y), C.double(toX), C.double(toY))
-	}
-}
-
 // cursorAtElement points the agent cursor at an accessibility element's center, when it has one.
 func cursorAtElement(pid int32, index C.int) (float64, float64, bool) {
 	if !agentCursor {

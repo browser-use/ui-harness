@@ -302,6 +302,34 @@ int cu_drag(int pid, double x, double y, double endX, double endY) {
     return 1;
 }
 
+// cu_drag_glide drags like cu_drag while the agent cursor slides from start to end, posting the drag along the
+// cursor's own timing so the item moves with it and drops as it arrives.
+int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
+    if (!pointBelongsToProcess(pid, x, y) || !pointBelongsToProcess(pid, endX, endY)) return -1;
+    CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointMake(x, y), kCGMouseButtonLeft);
+    if (!down) return 0;
+    CGEventPost(kCGHIDEventTap, down);
+    CFRelease(down);
+    cu_cursor_slide(endX, endY);
+    for (int frame = 1;; frame++) {
+        usleep(16667);
+        double t = frame / 60.0, p = t >= 0.8 ? 1 : cu_cursor_progress(t);
+        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged,
+                                                  CGPointMake(x + (endX - x) * p, y + (endY - y) * p), kCGMouseButtonLeft);
+        if (drag) {
+            CGEventPost(kCGHIDEventTap, drag);
+            CFRelease(drag);
+        }
+        if (p >= 1) break;
+    }
+    usleep(20000);
+    CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointMake(endX, endY), kCGMouseButtonLeft);
+    if (!up) return 0;
+    CGEventPost(kCGHIDEventTap, up);
+    CFRelease(up);
+    return 1;
+}
+
 int cu_options_key(int pid, int code, uint64_t flags, uint32_t milliseconds) {
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, code, true);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, code, false);
