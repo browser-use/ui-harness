@@ -166,7 +166,9 @@ static void build(void) {
             NSData *sample = sampleWallpaper(url);
             if (!sample) return;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (current == layout) wallpapers[index] = sample;
+                if (current != layout) return;
+                wallpapers[index] = sample;
+                if (shown) paint(tint(at));
             });
         });
     }
@@ -241,6 +243,8 @@ static BOOL glideTo(CGPoint p, BOOL curved) {
         [canvas addSublayer:cursor];
     }
     [cursor removeAnimationForKey:@"wiggle"];
+    [cursor removeAnimationForKey:@"move"];
+    [cursor removeAnimationForKey:@"turn"];
     CGPoint a = CGPointMake(start.x - origin.x, start.y - origin.y), d = CGPointMake(p.x - origin.x, p.y - origin.y);
     double dx = d.x - a.x, dy = d.y - a.y, distance = hypot(dx, dy);
     BOOL moves = distance >= 1;
