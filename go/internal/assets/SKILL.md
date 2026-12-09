@@ -85,12 +85,16 @@ computer_click({"pid":<matched Chrome PID>,"window_id":<matched window ID>,"x":<
 
 ### Submit a macOS password prompt
 
-Fetch the Mac login password only for a verified macOS unlock prompt for the expected local user. Focus the app with `computer_launch_app`, then run one host-local MCP client: `~/.local/bin/ui-harness mcp` with `BH_COMPUTER_USE_COMMAND` from `~/.codex/config.toml`, read by regex (the system Python lacks `tomllib`). It holds the secret in memory and sends it only to the sensitive paste, never to arguments, agent-visible tools, output, screenshots or logs. The client runs this command and captures its stdout; never run it directly in a shell tool.
+Fetch the Mac login password only for a verified macOS unlock prompt for the expected local user. This needs two things on the Mac that installing UI Harness does not set up: a credential source the operator configured (a secret manager CLI, for example) and a small host-local MCP client that starts the same `ui-harness mcp` command, with the same `BH_COMPUTER_USE_COMMAND`, as your MCP client configuration. If either is missing, ask the user to type the password. The client reads the secret into memory and sends it only to the sensitive paste, never to arguments, agent-visible tools, output, screenshots or logs; never fetch it in a shell tool.
+
+For example, a client can capture the stdout of an Infisical CLI read:
 
 ```sh
 infisical sm secrets get "$secret_name" --projectId "$project_id" --env "$environment" \
   --silent --plain --expand=false --include-imports=false --secret-overriding=false
 ```
+
+Focus the app with `computer_launch_app`, then have the client run:
 
 ```text
 computer_get_app_state({"app":"com.apple.Passwords","disableDiff":true,"max_depth":20})
