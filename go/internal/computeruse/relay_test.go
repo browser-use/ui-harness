@@ -9,7 +9,7 @@ import (
 )
 
 func TestPlistIsValidXMLAndEscapesPaths(t *testing.T) {
-	b := plist("local.ui-harness.mac-tools.session.x", "/a/UI Harness Mac Tools.app/Contents/MacOS/ui-harness-mac-tools", "/t/in&put", "/t/out<put", "/t/err")
+	b := plist("local.ui-harness.mac-tools.session.x", "/a/UI Harness Mac Tools.app/Contents/MacOS/ui-harness-mac-tools", "/t/in&put", "/t/out<put", "/t/err", false)
 	var v struct{}
 	if err := xml.Unmarshal(b, &v); err != nil {
 		t.Fatalf("plist is not XML: %v\n%s", err, b)
@@ -18,6 +18,16 @@ func TestPlistIsValidXMLAndEscapesPaths(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("plist lacks %q:\n%s", want, b)
 		}
+	}
+}
+
+func TestPlistPassesAgentCursor(t *testing.T) {
+	const flag = "<string>--agent-cursor</string>"
+	if b := plist("l", "/s", "/i", "/o", "/e", false); strings.Contains(string(b), flag) {
+		t.Fatalf("cursor off but plist has %s:\n%s", flag, b)
+	}
+	if b := plist("l", "/s", "/i", "/o", "/e", true); !strings.Contains(string(b), "<string>/s</string>"+flag+"</array>") {
+		t.Fatalf("cursor on but plist lacks %s after the program:\n%s", flag, b)
 	}
 }
 

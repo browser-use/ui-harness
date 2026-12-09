@@ -2,7 +2,7 @@ package main
 
 /*
 #cgo CFLAGS: -fobjc-arc -mmacosx-version-min=13.0
-#cgo LDFLAGS: -framework AppKit -framework ApplicationServices -framework ScreenCaptureKit
+#cgo LDFLAGS: -framework AppKit -framework ApplicationServices -framework QuartzCore -framework ScreenCaptureKit
 #include <stdlib.h>
 #include "native.h"
 */
@@ -20,6 +20,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -418,6 +419,9 @@ func decodeCapture(what string, raw *C.uchar, length C.size_t, failure *C.char) 
 	return &mcp.ImageContent{Data: data, MIMEType: "image/" + format}, config.Width, config.Height, nil
 }
 
+// The agent cursor draws on the main thread, so main keeps it.
+func init() { runtime.LockOSThread() }
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--request-permissions" {
 		result, err := decodeNative[permissions](C.cu_permissions(1))
@@ -434,7 +438,17 @@ func main() {
 	desktop := &desktop{observed: make(map[int32]observedApp)}
 	desktop.register(server)
 	desktop.registerMac(server)
-	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
-		log.Fatal(err)
+	if !agentCursor {
+		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
+	go func() {
+		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+			log.Fatal(err)
+		}
+		os.Exit(0)
+	}()
+	C.cu_cursor_run()
 }

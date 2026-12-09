@@ -100,6 +100,8 @@ Start Codex on the same Mac as the signed helper, in the logged-in desktop sessi
    ```
 
    Add the key to an existing environment table if there is one.
+
+   Optionally add `BH_AGENT_CURSOR = "1"` to the same table to show the agent's pointer on screen while it clicks, drags and scrolls. The helper draws it in a click-through layer above all windows; screenshots leave it out.
 3. Start a fresh Codex session and check that `computer_get_app_state` and `computer_permissions` appear under UI Harness. If the desktop tools are missing, check that the path points at the built app. The server reports helper setup errors on stderr.
 4. Grant the signed `UI Harness Mac Tools.app` access under System Settings → Privacy & Security → Accessibility and Screen & System Audio Recording. Use `computer_permissions` to check the grants, request a prompt if needed, and start a new MCP session after macOS prompts for a restart. Chrome remote-debugging permission is a separate setting.
 5. Open or identify the target app, call `computer_get_app_state`, and observe again after acting. Use the latest indexed accessibility element or app-relative screenshot coordinates. Use `disableDiff` for a full tree when the incremental view lacks context. A screenshot permission error can leave the accessibility result available when its permission is granted.

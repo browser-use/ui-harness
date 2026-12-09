@@ -17,9 +17,15 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/browser-use/ui-harness/go/internal/paths"
 )
 
 const launchctl = "/bin/launchctl"
+
+// CursorEnv turns on the helper's visible agent cursor. launchd does not pass the MCP server's environment to the
+// app, so the relay passes it on as an argument.
+const CursorEnv = "BH_AGENT_CURSOR"
 
 // launchctlTimeout bounds bootstrap and bootout, so a signal during either still finishes cleanup
 // inside the 5 s the MCP transport allows after SIGTERM.
@@ -116,7 +122,7 @@ func relay(app, dir, label string, launch func(job string) error) error {
 	}
 	defer func() { _ = outGuard.Close() }()
 	job := filepath.Join(dir, "job.plist")
-	if err := os.WriteFile(job, plist(label, server, in, out, stderr), 0o600); err != nil {
+	if err := os.WriteFile(job, plist(label, server, in, out, stderr, paths.Enabled(os.Getenv(CursorEnv))), 0o600); err != nil {
 		return err
 	}
 	if err := launch(job); err != nil {
@@ -173,7 +179,7 @@ func openFifo(path string, mode int) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-func plist(label, server, in, out, stderr string) []byte {
+func plist(label, server, in, out, stderr string, cursor bool) []byte {
 	var b bytes.Buffer
 	str := func(s string) {
 		b.WriteString("<string>")
@@ -187,6 +193,9 @@ func plist(label, server, in, out, stderr string) []byte {
 	key("ProgramArguments")
 	b.WriteString("<array>")
 	str(server)
+	if cursor {
+		str("--agent-cursor")
+	}
 	b.WriteString("</array>")
 	key("RunAtLoad")
 	b.WriteString("<true/>")

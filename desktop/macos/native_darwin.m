@@ -32,6 +32,7 @@ char *cu_windows(int offset, int limit, int includeAuxiliary) {
         for (NSDictionary *window in info) {
             if (!includeAuxiliary && [window[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
             NSNumber *pid = window[(__bridge NSString *)kCGWindowOwnerPID];
+            if (pid.intValue == getpid()) continue; // the agent cursor overlay
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue];
             if (!app || (app.activationPolicy != NSApplicationActivationPolicyRegular &&
                          (!includeAuxiliary || !app.bundleIdentifier.length))) continue;
@@ -301,6 +302,34 @@ int cu_drag(int pid, double x, double y, double endX, double endY) {
     return 1;
 }
 
+// cu_drag_glide drags like cu_drag while the agent cursor slides from start to end, posting the drag along the
+// cursor's own timing so the item moves with it and drops as it arrives.
+int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
+    if (!pointBelongsToProcess(pid, x, y) || !pointBelongsToProcess(pid, endX, endY)) return -1;
+    CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointMake(x, y), kCGMouseButtonLeft);
+    if (!down) return 0;
+    CGEventPost(kCGHIDEventTap, down);
+    CFRelease(down);
+    cu_cursor_slide(endX, endY);
+    for (int frame = 1;; frame++) {
+        usleep(16667);
+        double p = cu_cursor_progress(frame / 60.0);
+        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged,
+                                                  CGPointMake(x + (endX - x) * p, y + (endY - y) * p), kCGMouseButtonLeft);
+        if (drag) {
+            CGEventPost(kCGHIDEventTap, drag);
+            CFRelease(drag);
+        }
+        if (p >= 1) break;
+    }
+    usleep(20000);
+    CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointMake(endX, endY), kCGMouseButtonLeft);
+    if (!up) return 0;
+    CGEventPost(kCGHIDEventTap, up);
+    CFRelease(up);
+    return 1;
+}
+
 int cu_options_key(int pid, int code, uint64_t flags, uint32_t milliseconds) {
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, code, true);
     CGEventRef up = CGEventCreateKeyboardEvent(NULL, code, false);
@@ -502,8 +531,12 @@ unsigned char *cu_capture(uint32_t windowID, size_t *length, char **failure) {
 unsigned char *cu_capture_screen(size_t *length, char **failure) {
     return capture("screen", NO, ^SCContentFilter *(SCShareableContent *content, NSString * __autoreleasing *why) {
         CGDirectDisplayID main = CGMainDisplayID();
+        // Leave out this process's windows: the agent cursor overlay is for people watching, not for the agent.
+        NSMutableArray<SCWindow *> *own = [NSMutableArray array];
+        for (SCWindow *window in content.windows)
+            if (window.owningApplication.processID == getpid()) [own addObject:window];
         for (SCDisplay *display in content.displays) {
-            if (display.displayID == main) return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            if (display.displayID == main) return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:own];
         }
         *why = @"the main display is unavailable";
         return nil;

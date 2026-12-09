@@ -583,7 +583,11 @@ func (d *desktop) click(_ context.Context, in clickInput) (status, error) {
 		}
 		press := C.CString("AXPress")
 		defer C.free(unsafe.Pointer(press))
+		x, y, shown := cursorAtElement(pid, C.int(index))
 		if C.cu_action(C.int(pid), C.int(index), press) == 0 {
+			if shown {
+				cursorClick(x, y)
+			}
 			return status{true}, nil
 		}
 	}
@@ -592,7 +596,12 @@ func (d *desktop) click(_ context.Context, in clickInput) (status, error) {
 		return status{}, err
 	}
 	return editLocked(pid, true, func() C.int {
-		return C.cu_options_click(C.int(pid), C.uint32_t(in.WindowID), C.double(x), C.double(y), button, C.int(in.Count), C.uint64_t(flags), delay)
+		cursorMove(x, y)
+		result := C.cu_options_click(C.int(pid), C.uint32_t(in.WindowID), C.double(x), C.double(y), button, C.int(in.Count), C.uint64_t(flags), delay)
+		if result == 1 {
+			cursorClick(x, y)
+		}
+		return result
 	})
 }
 
@@ -633,6 +642,7 @@ func (d *desktop) scroll(_ context.Context, in scrollInput) (status, error) {
 			}
 			action := C.CString(actionName)
 			defer C.free(unsafe.Pointer(action))
+			cursorAtElement(pid, C.int(index))
 			for i := 0; i < in.Pages; i++ {
 				code := C.cu_action(C.int(pid), C.int(index), action)
 				if code != 0 {
@@ -665,6 +675,7 @@ func (d *desktop) scroll(_ context.Context, in scrollInput) (status, error) {
 		pixels = 1
 	}
 	return editLocked(pid, false, func() C.int {
+		cursorMove(x, y)
 		return C.cu_scroll_units(C.int(pid), C.double(x), C.double(y), C.int(in.DX), C.int(in.DY), pixels)
 	})
 }
@@ -688,6 +699,10 @@ func (d *desktop) drag(_ context.Context, in dragInput) (status, error) {
 		return status{}, err
 	}
 	return editLocked(pid, false, func() C.int {
+		if agentCursor {
+			cursorMove(x, y)
+			return C.cu_drag_glide(C.int(pid), C.double(x), C.double(y), C.double(endX), C.double(endY))
+		}
 		return C.cu_drag(C.int(pid), C.double(x), C.double(y), C.double(endX), C.double(endY))
 	})
 }
