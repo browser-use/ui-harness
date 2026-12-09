@@ -118,7 +118,7 @@ computer_get_app_state({"pid":<matched Chrome PID>,"disableDiff":true})
 
 ## Interaction guides
 
-Browse `interaction-skills/` in the UI Harness Go checkout for connection, tabs, cookies, profile sync, iframes and cross-origin iframes, shadow DOM, dialogs, dropdowns, scrolling, drag and drop, viewport and device emulation, screenshots, downloads, uploads, network requests, print to PDF, and video. Use the browser's actual state to adapt the procedure.
+Browse `interaction-skills/` in the UI Harness Go checkout for connection, tabs, profile sync, cross-origin iframes, dialogs, scrolling, viewport and device emulation, screenshots, and video. Other topics, such as cookies, uploads, downloads or shadow DOM, have no guide yet: use `browser_js` and `browser_cdp` and verify the result in the page. Use the browser's actual state to adapt the procedure.
 
 ## Domain skills
 
