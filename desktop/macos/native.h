@@ -27,3 +27,8 @@ int cu_options_key(int pid, int code, uint64_t flags, uint32_t milliseconds);
 int cu_hid_key(int code, uint64_t flags, uint32_t milliseconds);
 char *cu_app_window(int pid, uint32_t windowID, const char *title);
 int cu_scroll_units(int pid, double x, double y, int dx, int dy, int pixels);
+
+void cu_cursor_run(void);
+void cu_cursor_move(double x, double y);
+void cu_cursor_click(double x, double y);
+void cu_cursor_drag(double x, double y, double toX, double toY);

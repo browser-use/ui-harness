@@ -32,6 +32,7 @@ char *cu_windows(int offset, int limit, int includeAuxiliary) {
         for (NSDictionary *window in info) {
             if (!includeAuxiliary && [window[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
             NSNumber *pid = window[(__bridge NSString *)kCGWindowOwnerPID];
+            if (pid.intValue == getpid()) continue; // the agent cursor overlay
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue];
             if (!app || (app.activationPolicy != NSApplicationActivationPolicyRegular &&
                          (!includeAuxiliary || !app.bundleIdentifier.length))) continue;
@@ -502,8 +503,12 @@ unsigned char *cu_capture(uint32_t windowID, size_t *length, char **failure) {
 unsigned char *cu_capture_screen(size_t *length, char **failure) {
     return capture("screen", NO, ^SCContentFilter *(SCShareableContent *content, NSString * __autoreleasing *why) {
         CGDirectDisplayID main = CGMainDisplayID();
+        // Leave out this process's windows: the agent cursor overlay is for people watching, not for the agent.
+        NSMutableArray<SCWindow *> *own = [NSMutableArray array];
+        for (SCWindow *window in content.windows)
+            if (window.owningApplication.processID == getpid()) [own addObject:window];
         for (SCDisplay *display in content.displays) {
-            if (display.displayID == main) return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            if (display.displayID == main) return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:own];
         }
         *why = @"the main display is unavailable";
         return nil;
