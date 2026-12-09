@@ -313,7 +313,7 @@ int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
     cu_cursor_slide(endX, endY);
     for (int frame = 1;; frame++) {
         usleep(16667);
-        double t = frame / 60.0, p = t >= 0.8 ? 1 : cu_cursor_progress(t);
+        double p = cu_cursor_progress(frame / 60.0);
         CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged,
                                                   CGPointMake(x + (endX - x) * p, y + (endY - y) * p), kCGMouseButtonLeft);
         if (drag) {

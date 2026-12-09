@@ -28,6 +28,7 @@ static BOOL shown;
 static CGPoint at;                             // where the tip is, global
 static CGFloat heading = -M_PI_2;              // where the arrow points, y down (up)
 static NSUInteger generation;
+static NSUInteger layout;                      // counts display rebuilds, so a late wallpaper sample is dropped
 
 enum { sampleW = 48, sampleH = 27 };
 
@@ -37,8 +38,7 @@ double cu_cursor_progress(double t) {
     return t >= glide ? 1 : 1 - (1 + u) * exp(-u);
 }
 
-static NSData *sampleWallpaper(NSScreen *screen) {
-    NSURL *url = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen];
+static NSData *sampleWallpaper(NSURL *url) {
     NSImage *image = url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
     CGImageRef cg = [image CGImageForProposedRect:NULL context:nil hints:nil];
     if (!cg) return nil;
@@ -132,6 +132,7 @@ static void build(void) {
     [cursor removeAllAnimations];
     cursor.opacity = 0;
     shown = NO;
+    NSUInteger current = ++layout;
     for (NSScreen *screen in NSScreen.screens) {
         CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
         NSWindow *window = [[NSWindow alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless
@@ -157,7 +158,17 @@ static void build(void) {
         [overlays addObject:window];
         [canvases addObject:canvas];
         [displays addObject:[NSValue valueWithRect:NSRectFromCGRect(CGDisplayBounds(display))]];
-        [wallpapers addObject:sampleWallpaper(screen) ?: (id)NSNull.null];
+        // Decoding a wallpaper can be slow: sample it in the background and use the accent colour until then.
+        [wallpapers addObject:NSNull.null];
+        NSUInteger index = wallpapers.count - 1;
+        NSURL *url = [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSData *sample = sampleWallpaper(url);
+            if (!sample) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (current == layout) wallpapers[index] = sample;
+            });
+        });
     }
 }
 
@@ -224,8 +235,8 @@ static BOOL glideTo(CGPoint p, BOOL curved) {
     CGPoint start = at;
     BOOL appear = !shown || cursor.superlayer != canvas;
     if (appear) {
-        // Fly in from just below and to the right of the target, fading in.
-        start = CGPointMake(p.x + 60, p.y + 80);
+        // Fly in from just below and to the right of the target, fading in; a drag that crosses displays jumps.
+        start = curved ? CGPointMake(p.x + 60, p.y + 80) : p;
         [cursor removeFromSuperlayer];
         [canvas addSublayer:cursor];
     }
@@ -243,8 +254,10 @@ static BOOL glideTo(CGPoint p, BOOL curved) {
         double angle = heading;
         for (int i = 0; i <= steps; i++) {
             double t = glide * i / steps;
-            CGPoint tangent;
-            CGPoint q = bezier(a, b, c, d, cu_cursor_progress(t), &tangent);
+            CGPoint tangent = CGPointMake(dx, dy);
+            double progress = cu_cursor_progress(t);
+            // A straight slide moves exactly as cu_drag_glide's events do.
+            CGPoint q = curved ? bezier(a, b, c, d, progress, &tangent) : CGPointMake(a.x + dx * progress, a.y + dy * progress);
             if (hypot(tangent.x, tangent.y) > 1e-6) {
                 double want = atan2(tangent.y, tangent.x);
                 angle += remainder(want - angle, 2 * M_PI); // the short way round
