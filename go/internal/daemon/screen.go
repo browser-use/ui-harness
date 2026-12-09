@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -54,6 +55,17 @@ type screen struct {
 	creating int               // Target.createTarget calls awaiting their reply
 	openers  map[string]string // targetId -> the tab that opened it, from Target events
 	ended    map[string]bool   // tokens ended before their enter arrived: that enter is refused
+	key      string            // the granted lease's key: a process presenting it acts as the holder
+}
+
+// clientLocked is who a request comes from: the lease holder when it presents
+// the lease key (a helper process the holder started), else its own client. Caller holds d.mu.
+func (d *Daemon) clientLocked(req map[string]any) string {
+	client, _ := req["client"].(string)
+	if key, _ := req["lease"].(string); key != "" && key == d.scr.key && d.scr.holder != "" {
+		return d.scr.holder
+	}
+	return client
 }
 
 // alive is false only for a "pid:" identity whose process has exited (or whose PID was reused).
@@ -132,7 +144,7 @@ func (d *Daemon) holderLocked(now time.Time) string {
 	s := &d.scr
 	if s.holder != "" && (!alive(s.holder) || now.After(s.until) && !d.desktopBusyLocked()) {
 		d.logf(fmt.Sprintf("screen lease of %s ended (expired or exited)", s.holder))
-		s.holder, s.granted, s.until, s.ttl = "", false, time.Time{}, 0
+		s.holder, s.granted, s.until, s.ttl, s.key = "", false, time.Time{}, 0, ""
 	}
 	return s.holder
 }
@@ -193,13 +205,14 @@ func (d *Daemon) leaseGate(client string, call int64, now time.Time) map[string]
 }
 
 func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
-	client, _ := req["client"].(string)
-	if client == "" && meta != "screen_status" && meta != "screen_exit" {
-		return map[string]any{"error": meta + " needs a client"}
-	}
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.holderLocked(now) // an expired lease's key no longer counts
+	client := d.clientLocked(req)
+	if client == "" && meta != "screen_status" && meta != "screen_exit" {
+		return map[string]any{"error": meta + " needs a client"}
+	}
 	s := &d.scr
 	if s.calls == nil {
 		s.calls, s.seen = map[int64]toolCall{}, map[string]int{}
@@ -271,6 +284,7 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 		}
 		if !s.granted {
 			d.logf("screen lease granted to " + client)
+			s.key = rand.Text()
 		}
 		if s.granted {
 			ttl = max(ttl, s.ttl)
@@ -280,13 +294,13 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 		if _, ok := s.seen[client]; !ok {
 			s.seen[client] = s.gen
 		}
-		return map[string]any{"granted": true, "until_ms": s.until.UnixMilli()}
+		return map[string]any{"granted": true, "until_ms": s.until.UnixMilli(), "lease": s.key}
 	case "screen_release":
 		if holder == client && d.desktopBusyLocked() {
 			return map[string]any{"error": "a desktop action of this worker is still running; release after it ends"}
 		}
 		if holder == client {
-			s.holder, s.granted, s.until, s.ttl = "", false, time.Time{}, 0
+			s.holder, s.granted, s.until, s.ttl, s.key = "", false, time.Time{}, 0, ""
 			d.logf("screen lease released by " + client)
 		}
 		return map[string]any{"ok": true}

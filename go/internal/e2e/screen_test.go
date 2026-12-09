@@ -210,3 +210,44 @@ func TestDialogIsReported(t *testing.T) {
 	}
 	_, _ = tool(t.Context(), s, "close_tab", nil)
 }
+
+// A helper started with the holder's lease key works inside the lease; other workers still wait.
+func TestHelperJoinsTheHoldersLease(t *testing.T) {
+	e := setup(t)
+	hid, other := e.session("holder"), e.session("other")
+	res, err := hid.CallTool(t.Context(), &mcp.CallToolParams{Name: "screen_lease", Arguments: args{"action": "acquire", "seconds": 60}})
+	if err != nil || res.IsError {
+		t.Fatalf("acquire: %v %v", err, res)
+	}
+	key, _ := res.StructuredContent.(map[string]any)["lease"].(string)
+	if key == "" {
+		t.Fatalf("no lease key: %v", res.StructuredContent)
+	}
+	cmd := e.command(t.Context(), "helper", "mcp")
+	cmd.Env = append(cmd.Env, "BH_SCREEN_LEASE="+key)
+	helper, err := mcp.NewClient(&mcp.Implementation{Name: "e2e"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = helper.Close() }()
+	waiting := make(chan error, 1)
+	go func() { _, err := tool(t.Context(), other, "new_tab", args{"url": e.url}); waiting <- err }()
+	start := time.Now()
+	if _, err := tool(t.Context(), helper, "new_tab", args{"url": e.url}); err != nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("helper inside the lease: %v after %s", err, time.Since(start))
+	}
+	_, _ = tool(t.Context(), helper, "close_tab", nil)
+	_ = helper.Close() // a joined helper's exit leaves the lease to its holder
+	select {
+	case err := <-waiting:
+		t.Fatalf("other worker ran during the lease: %v", err)
+	case <-time.After(time.Second):
+	}
+	if err := lease(t.Context(), hid, args{"action": "release"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waiting; err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tool(t.Context(), other, "close_tab", nil)
+}

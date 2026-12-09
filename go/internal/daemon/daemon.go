@@ -610,7 +610,9 @@ func (d *Daemon) Handle(ctx context.Context, req map[string]any, token string) a
 		return map[string]any{"error": "unauthorized"}
 	}
 	meta, _ := req["meta"].(string)
-	client, _ := req["client"].(string)
+	d.mu.Lock()
+	client := d.clientLocked(req)
+	d.mu.Unlock()
 	agent, _ := req["agent"].(string)
 	// While another worker holds the screen, nothing but reads reaches the browser.
 	if method, _ := req["method"].(string); meta == "set_session" || meta == "attach" ||

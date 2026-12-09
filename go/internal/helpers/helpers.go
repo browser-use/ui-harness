@@ -64,6 +64,9 @@ func New(name string) *H {
 		// The daemon checks every request against the screen lease and tab owners.
 		req = maps.Clone(req)
 		req["client"], req["agent"] = ClientID(), agent
+		if LeaseKey != "" {
+			req["lease"] = LeaseKey
+		}
 		if call, ok := toolCalls.Load(name); ok {
 			req["tool_call"] = call
 		}
