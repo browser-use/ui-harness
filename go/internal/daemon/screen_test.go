@@ -628,3 +628,46 @@ func TestPopupOwnershipWithoutDiscovery(t *testing.T) {
 		t.Fatalf("a drained b's popup session events: %v", out)
 	}
 }
+
+// A process presenting the lease key acts as the holder; nobody else does, and the key ends with the lease.
+func TestLeaseKeyJoinsTheHolder(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	dialTabs(t, d)
+	holder := self()
+	r := screenReq(d, "screen_acquire", holder)
+	key, _ := r["lease"].(string)
+	if r["granted"] != true || key == "" {
+		t.Fatalf("acquire: %v", r)
+	}
+	if r := screenReq(d, "screen_enter", "helper", "lease", key, "desktop", true); r["call"] == nil {
+		t.Fatalf("helper with the key refused: %v", r)
+	}
+	if r := d.Handle(t.Context(), map[string]any{"method": "Target.createTarget", "client": "helper", "lease": key}, "").(map[string]any); r["screen_leased"] == true {
+		t.Fatalf("helper's CDP request refused: %v", r)
+	}
+	if r := screenReq(d, "screen_enter", "other", "lease", "wrong"); r["screen_leased"] != true {
+		t.Fatalf("wrong key admitted: %v", r)
+	}
+	d.mu.Lock()
+	d.scr.calls = map[int64]toolCall{}
+	d.mu.Unlock()
+	screenReq(d, "screen_release", holder)
+	if r := screenReq(d, "screen_acquire", "other"); r["granted"] != true {
+		t.Fatalf("acquire after release: %v", r)
+	}
+	if r := screenReq(d, "screen_enter", "helper", "lease", key); r["screen_leased"] != true {
+		t.Fatalf("old key still counts: %v", r)
+	}
+}
+
+// A joined helper that dies mid-action does not hold the screen.
+func TestDeadHelperFreesTheLease(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	holder := self()
+	key, _ := screenReq(d, "screen_acquire", holder, "ttl_ms", 50)["lease"].(string)
+	screenReq(d, "screen_enter", "pid:999999999:gone", "lease", key, "desktop", true) // then it dies
+	time.Sleep(100 * time.Millisecond)
+	if r := screenReq(d, "screen_release", holder); r["error"] != nil {
+		t.Fatalf("dead helper's action blocks release: %v", r)
+	}
+}

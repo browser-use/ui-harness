@@ -34,6 +34,9 @@ var errNoLease = errors.New("the running daemon has no screen lease; restart it 
 
 func screenCall(name string, req map[string]any) (map[string]any, error) {
 	req["client"] = helpers.ClientID()
+	if helpers.LeaseKey != "" {
+		req["lease"] = helpers.LeaseKey
+	}
 	m, err := ipc.Call(name, 5*time.Second, req)
 	if err != nil {
 		return nil, err
@@ -93,24 +96,25 @@ func enterScreen(ctx context.Context, name string, readOnly bool) (func(), error
 // another holder and for other workers' running browser calls to end.
 //
 //nolint:contextcheck // Daemon IPC has its own deadline; waits between calls use ctx.
-func acquireScreen(ctx context.Context, name string, ttl time.Duration) error {
+func acquireScreen(ctx context.Context, name string, ttl time.Duration) (key string, err error) {
 	for {
 		m, err := screenCall(name, map[string]any{"meta": "screen_acquire", "ttl_ms": ttl.Milliseconds()})
 		if err != nil {
-			return err
+			return "", err
 		}
 		if m["granted"] == true {
-			return nil
+			key, _ := m["lease"].(string)
+			return key, nil
 		}
 		if e, ok := m["error"]; ok {
-			return fmt.Errorf("%v", e)
+			return "", fmt.Errorf("%v", e)
 		}
 		if err := sleep(ctx, leasePoll); err != nil {
 			releaseScreen(name) // drop a pending request; a no-op for another holder's lease
 			if h, _ := m["holder"].(string); h != "" {
-				return fmt.Errorf("screen lease not granted: another worker (%s) holds it (%w)", h, err)
+				return "", fmt.Errorf("screen lease not granted: another worker (%s) holds it (%w)", h, err)
 			}
-			return fmt.Errorf("screen lease not granted: %v browser calls of other workers are still running (%w)", m["busy"], err)
+			return "", fmt.Errorf("screen lease not granted: %v browser calls of other workers are still running (%w)", m["busy"], err)
 		}
 	}
 }
@@ -130,7 +134,7 @@ func desktopGate(ctx context.Context, tool string, readOnly bool, args json.RawM
 		return nothing, nil
 	}
 	name := ipc.Name()
-	err := acquireScreen(ctx, name, autoLease)
+	_, err := acquireScreen(ctx, name, autoLease)
 	if unreachable(err) {
 		return nothing, nil // no daemon, so no browser work through ui-harness to share the screen with
 	}
@@ -211,7 +215,8 @@ func registerScreenTools(s *mcp.Server) {
 		Name: "screen_lease",
 		Description: "Hold the screen alone across several steps that use the real keyboard, mouse, window focus, OS dialogs or secret entry. " +
 			"Desktop tools take it on their own for each call; acquire it for a sequence that must not be interleaved. " +
-			"Other workers' browser calls wait while you hold it. Release it when done, with account_changed if you signed in or switched accounts.",
+			"Other workers' browser calls wait while you hold it. A helper process you start with BH_SCREEN_LEASE set to the returned lease acts within it. " +
+			"Release it when done, with account_changed if you signed in or switched accounts.",
 		OutputSchema: objectSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input leaseInput) (*mcp.CallToolResult, map[string]any, error) {
 		name := ipc.Name()
@@ -227,10 +232,12 @@ func registerScreenTools(s *mcp.Server) {
 			if err := ensureDaemon(); err != nil {
 				return nil, nil, err
 			}
-			if err := acquireScreen(ctx, name, time.Duration(seconds*float64(time.Second))); err != nil {
+			key, err := acquireScreen(ctx, name, time.Duration(seconds*float64(time.Second)))
+			if err != nil {
 				return nil, nil, err
 			}
-			return nil, map[string]any{"held": true}, nil
+			// A helper started with BH_SCREEN_LEASE=<lease> acts within this lease.
+			return nil, map[string]any{"held": true, "lease": key}, nil
 		case "release":
 			if input.AccountChanged {
 				if m, err := screenCall(name, map[string]any{"meta": "account_changed"}); err != nil {

@@ -32,6 +32,11 @@ var ClientID = sync.OnceValue(func() string {
 	return fmt.Sprintf("pid:%d:%s", os.Getpid(), proc.StartTime(os.Getpid()))
 })
 
+// LeaseKey joins this process to the screen lease another process holds
+// (BH_SCREEN_LEASE, from screen_lease acquire): a helper the holder starts acts
+// within that lease instead of waiting for it.
+var LeaseKey = strings.TrimSpace(os.Getenv("BH_SCREEN_LEASE"))
+
 // toolCalls are the tool calls this process registered, by daemon name.
 // An MCP server runs one browser tool call at a time.
 var toolCalls sync.Map

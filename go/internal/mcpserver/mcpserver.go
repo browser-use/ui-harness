@@ -347,7 +347,8 @@ func Run(version, computerCommand string) int {
 	os.Stdout = os.Stderr
 	helpers.UseSessionAgent() // each MCP session is one worker, with its own tabs
 	defer func() {
-		if ipc.Ping(ipc.Name(), time.Second) {
+		// A helper joined to another process's lease leaves it to that process.
+		if helpers.LeaseKey == "" && ipc.Ping(ipc.Name(), time.Second) {
 			releaseScreen(ipc.Name())
 		}
 	}()
