@@ -37,6 +37,7 @@ type toolCall struct {
 	at      time.Time
 	desktop bool   // a desktop action of the holder: the lease lasts until it ends
 	token   string // the client's own name for the call, to end it if the reply was lost
+	proc    string // the process that made it: a helper joined to the lease, or client itself
 }
 
 // maxEnded bounds the tokens of calls ended before their enter arrived.
@@ -152,7 +153,7 @@ func (d *Daemon) holderLocked(now time.Time) string {
 // desktopBusyLocked is whether the holder's desktop action is still running. Caller holds d.mu.
 func (d *Daemon) desktopBusyLocked() bool {
 	for _, c := range d.scr.calls {
-		if c.desktop && c.client == d.scr.holder {
+		if c.desktop && c.client == d.scr.holder && alive(c.proc) {
 			return true
 		}
 	}
@@ -165,7 +166,8 @@ func (d *Daemon) busyLocked(client string, now time.Time) int {
 	for id, c := range d.scr.calls {
 		// A desktop action stays while its process lives, however long the native
 		// call runs; its process retries a lost end until the daemon has it.
-		if !c.desktop && now.Sub(c.at) > staleCall || !alive(c.client) {
+		// A call ends with the process that made it, a helper joined to the lease included.
+		if !c.desktop && now.Sub(c.at) > staleCall || !alive(c.client) || !alive(c.proc) {
 			delete(d.scr.calls, id)
 			continue
 		}
@@ -241,7 +243,8 @@ func (d *Daemon) handleScreen(meta string, req map[string]any) map[string]any {
 			delete(s.ended, client+" "+token)
 			return map[string]any{"error": "this call was already ended"}
 		}
-		s.calls[s.next] = toolCall{client, now, desktop, token}
+		proc, _ := req["client"].(string)
+		s.calls[s.next] = toolCall{client, now, desktop, token, proc}
 		return map[string]any{"call": s.next}
 	case "screen_exit": // by call id, or by the client's token when the enter reply was lost
 		token, _ := req["token"].(string)

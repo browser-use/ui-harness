@@ -659,3 +659,15 @@ func TestLeaseKeyJoinsTheHolder(t *testing.T) {
 		t.Fatalf("old key still counts: %v", r)
 	}
 }
+
+// A joined helper that dies mid-action does not hold the screen.
+func TestDeadHelperFreesTheLease(t *testing.T) {
+	d := New(Config{Name: "t"}, func(string) {})
+	holder := self()
+	key, _ := screenReq(d, "screen_acquire", holder, "ttl_ms", 50)["lease"].(string)
+	screenReq(d, "screen_enter", "pid:999999999:gone", "lease", key, "desktop", true) // then it dies
+	time.Sleep(100 * time.Millisecond)
+	if r := screenReq(d, "screen_release", holder); r["error"] != nil {
+		t.Fatalf("dead helper's action blocks release: %v", r)
+	}
+}
