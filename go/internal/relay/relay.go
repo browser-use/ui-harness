@@ -1,4 +1,4 @@
-// Package relay serves a Mac live session through the model integration.
+// Package relay connects a Mac live session to Gemini Live.
 package relay
 
 import (
@@ -29,6 +29,7 @@ import (
 type Config struct {
 	Token, ModelBase, Model, LogDir string
 	Scheduling                      string
+	modelKey                        string
 }
 
 func CLI(args []string) int {
@@ -50,9 +51,10 @@ func CLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "UIH_RELAY_TOKEN is required")
 		return 2
 	}
-	base := os.Getenv("UIH_MODEL_BASE")
-	if base == "" {
-		base = DefaultBase
+	base, key, err := modelCredentials(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -61,7 +63,7 @@ func CLI(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	config := Config{Token: token, ModelBase: base, Model: *model, LogDir: filepath.Join(home, "relay-logs"), Scheduling: *scheduling}
+	config := Config{Token: token, ModelBase: base, Model: *model, LogDir: filepath.Join(home, "relay-logs"), Scheduling: *scheduling, modelKey: key}
 	server := &http.Server{
 		Addr: *addr, ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -118,10 +120,10 @@ func Handler(config Config) http.Handler {
 }
 
 type eventLog struct {
-	mu    sync.Mutex
-	enc   *json.Encoder
-	start time.Time
-	token string
+	mu      sync.Mutex
+	enc     *json.Encoder
+	start   time.Time
+	secrets *strings.Replacer
 }
 
 func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
@@ -138,12 +140,12 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
 			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary"} {
 				switch value := args[key].(type) {
 				case string:
-					filtered[key] = strings.ReplaceAll(value, l.token, "[redacted]")
+					filtered[key] = l.secrets.Replace(value)
 				case float64:
 					filtered[key] = value
 				}
 			}
-			tools = append(tools, object{"name": strings.ReplaceAll(call.Name, l.token, "[redacted]"), "args": filtered})
+			tools = append(tools, object{"name": l.secrets.Replace(call.Name), "args": filtered})
 		}
 		fields["tools"] = tools
 	}
@@ -161,7 +163,11 @@ func session(ctx context.Context, mac *websocket.Conn, config Config) error {
 		return errors.New("cannot create relay session log")
 	}
 	defer func() { _ = file.Close() }()
-	events := &eventLog{enc: json.NewEncoder(file), start: time.Now(), token: config.Token}
+	secrets := []string{config.Token, "[redacted]"}
+	if config.modelKey != "" {
+		secrets = append(secrets, config.modelKey, "[redacted]")
+	}
+	events := &eventLog{enc: json.NewEncoder(file), start: time.Now(), secrets: strings.NewReplacer(secrets...)}
 	events.event("session_start", 0, nil)
 	defer events.event("session_end", 0, nil)
 

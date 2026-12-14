@@ -18,12 +18,18 @@ import (
 )
 
 func TestRelay(t *testing.T) {
+	t.Run("integration", func(t *testing.T) { testRelay(t, "") })
+	t.Run("direct", func(t *testing.T) { testRelay(t, "test-gemini-key") })
+}
+
+func testRelay(t *testing.T, modelKey string) {
+	t.Helper()
 	const token = "test-relay-token"
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	directions := make(chan json.RawMessage, 8)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != geminiPath || r.Header.Get("Authorization") != "" {
+		if r.URL.Path != geminiPath || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Goog-Api-Key") != modelKey {
 			http.Error(w, "incorrect model route", http.StatusBadRequest)
 			return
 		}
@@ -47,7 +53,7 @@ func TestRelay(t *testing.T) {
 			}
 			directions <- raw
 		}
-		call := livewire.Call{ID: "model-call", Name: "type_text", Args: json.RawMessage(`{"text":"hello test-relay-token","audio":"DO_NOT_LOG"}`)}
+		call := livewire.Call{ID: "model-call", Name: "type_text", Args: json.RawMessage(`{"text":"hello test-relay-token ` + modelKey + `","audio":"DO_NOT_LOG"}`)}
 		event := object{"toolCall": object{"functionCalls": []livewire.Call{call}}}
 		if livewire.Write(ctx, conn, event) != nil {
 			return
@@ -68,7 +74,7 @@ func TestRelay(t *testing.T) {
 	logs := t.TempDir()
 	server := httptest.NewServer(Handler(Config{
 		Token: token, ModelBase: "ws" + strings.TrimPrefix(provider.URL, "http"),
-		Model: "gemini-test", LogDir: logs,
+		Model: "gemini-test", LogDir: logs, modelKey: modelKey,
 	}))
 	defer server.Close()
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + livewire.Path
@@ -156,14 +162,45 @@ func TestRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{token, "DO_NOT_LOG", "bWFjIGRlc2t0b3A=", "bWFjIHNwZWVjaA==", "bW9kZWwgc291bmQ="} {
-		if strings.Contains(string(log), forbidden) {
+	for _, forbidden := range []string{token, modelKey, "DO_NOT_LOG", "bWFjIGRlc2t0b3A=", "bWFjIHNwZWVjaA==", "bW9kZWwgc291bmQ="} {
+		if forbidden != "" && strings.Contains(string(log), forbidden) {
 			t.Fatalf("found private content in session log")
 		}
 	}
-	for _, want := range []string{`"event":"frame"`, `"event":"tool_calls"`, `"text":"hello [redacted]"`, `"event":"model_error"`} {
+	for _, want := range []string{`"event":"frame"`, `"event":"tool_calls"`, `"text":"hello [redacted] `, `"event":"model_error"`} {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("missing log field %s", want)
 		}
+	}
+}
+
+func TestModelCredentials(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("test-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, base, path, wantBase, wantKey string
+	}{
+		{name: "default integration", wantBase: DefaultBase},
+		{name: "custom integration", base: "wss://integration.example", wantBase: "wss://integration.example"},
+		{name: "default direct", path: key, wantBase: directBase, wantKey: "test-key"},
+		{name: "explicit direct", base: directBase + "/", path: key, wantBase: directBase, wantKey: "test-key"},
+		{name: "unsafe origin", base: DefaultBase, path: key},
+		{name: "missing file", path: key + ".missing"},
+		{name: "directory", path: filepath.Dir(key)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, gotKey, err := modelCredentials(tc.base, tc.path)
+			if base != tc.wantBase || gotKey != tc.wantKey || (err != nil) != (tc.wantBase == "") {
+				t.Fatalf("unexpected credentials result for %s", tc.name)
+			}
+		})
+	}
+	if err := os.Chmod(key, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := modelCredentials("", key); err == nil {
+		t.Fatal("accepted a key file with mode 0644")
 	}
 }

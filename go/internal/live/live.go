@@ -32,6 +32,7 @@ type timeline struct {
 type timelineEvent struct {
 	Event     string `json:"event"`
 	AtMS      int64  `json:"at_ms"`
+	UnixMS    int64  `json:"unix_ms"`
 	Input     string `json:"input,omitempty"`
 	Tool      string `json:"tool,omitempty"`
 	LatencyMS *int64 `json:"latency_ms,omitempty"`
@@ -42,7 +43,9 @@ type timelineEvent struct {
 func (t *timeline) record(event timelineEvent) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	event.AtMS = time.Since(t.start).Milliseconds()
+	now := time.Now()
+	event.AtMS = now.Sub(t.start).Milliseconds()
+	event.UnixMS = now.UnixMilli()
 	if err := t.enc.Encode(event); err != nil {
 		return errors.New("cannot write timeline")
 	}
