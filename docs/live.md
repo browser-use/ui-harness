@@ -12,6 +12,16 @@ To run the relay directly on the Mac, store the Gemini API key in a regular file
 
 On the Mac, build and sign the current Mac Tools app with `desktop/macos/build.sh`. Grant it Accessibility and Screen Recording in the logged-in desktop session. Set `BH_COMPUTER_USE_COMMAND` to the absolute path of `UI Harness Mac Tools.app`. Set `UIH_RELAY_TOKEN` to the same shared secret and `UIH_RELAY_URL` to the relay's HTTPS URL.
 
+To reuse the installed Mac Tools app's macOS privacy grants, build with its bundle ID and designated requirement. For example, on the Mini use the actual path to its installed app.
+
+```sh
+MAC_TOOLS_BUNDLE_ID=local.codex.mac-tools \
+MAC_TOOLS_REQUIREMENTS_FROM="/Applications/Mac Tools.app" \
+  desktop/macos/build.sh
+```
+
+The signature must satisfy the installed app's requirement. The build uses `CODE_SIGN_IDENTITY` when set and otherwise uses the existing local signing keychain or ad hoc signing. The default bundle ID is `local.ui-harness.mac-tools`.
+
 ```sh
 ui-harness live --timeline fish.jsonl \
   --speak "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome." \
@@ -24,7 +34,7 @@ The timeline records request endings, the first model call, tool latencies, and 
 
 ## Fish demo on the Mac
 
-Run from a checkout in the logged-in desktop session with Python 3 and the signed Mac Tools app configured as above. Give the terminal Screen Recording access and allow it to control TextEdit and Chrome when macOS asks. Set `UIH_MODEL_KEY_FILE` for a direct connection or configure the integration as above. The demo quits TextEdit and Chrome and deletes the existing `~/Desktop/fish.html` before starting.
+Run from a checkout in the logged-in desktop session with Python 3, Google Chrome in `/Applications`, and the signed Mac Tools app configured as above. Give the terminal Screen Recording access and allow it to control TextEdit and System Events when macOS asks. Set `UIH_MODEL_KEY_FILE` for a direct connection or configure the integration as above. Before recording, the demo checks for unsaved TextEdit documents other than `~/Desktop/fish.html` and stops if it finds any. It then quits TextEdit, deletes `~/Desktop/fish.html`, and hides other apps except Finder.
 
 ```sh
 tools/live-demo.sh --timeout 180 ~/fish-demo
@@ -33,7 +43,9 @@ tools/live-check.sh ~/fish-demo
 
 The demo uses a fresh loopback relay token and records the main display to `screen.mov`. It uses FFmpeg with AVFoundation when installed and `screencapture` otherwise. The output directory also contains `timeline.jsonl`, `observations.jsonl`, and recorder and relay diagnostics. The second request starts 12 seconds into the live session. The `--timeout` default is 180 seconds and limits the live command, including its startup.
 
-The checker writes `check.json` and exits nonzero on failure. It looks for a blue background declaration and at least three distinct names in HTML list items or headings, then queries Chrome's active tab. It reports milliseconds from the first request end to the first tool call, first observation of Chrome's `fish.html` tab, and the first `fish.html` save after the follow-up request ends. That save is the proxy for the change becoming visible. The report also includes the time from follow-up end to that save and the total live command duration. Metrics without a corresponding event are marked unavailable.
+The demo starts Chrome with a private profile in the output directory and a free loopback CDP port. Live mode exposes `open_in_browser` when `UIH_LIVE_BROWSER` contains the Chrome command as a JSON array of arguments, including the absolute executable path and the same `--user-data-dir` used at startup. The demo saves the final page URL from Chrome's CDP `/json` endpoint to `chrome-tab.json` before stopping the Chrome PID it started.
+
+The checker writes `check.json` and exits nonzero on failure. It looks for a blue background declaration and at least three distinct names in HTML list items or headings, then checks the saved URL from the dedicated Chrome instance. It reports milliseconds from the first request end to the first tool call, first observation of Chrome's `fish.html` tab, and the first `fish.html` save after the follow-up request ends. That save is the proxy for the change becoming visible. The report also includes the time from follow-up end to that save and the total live command duration. Metrics without a corresponding event are marked unavailable.
 
 For a Linux smoke test, start the relay locally and run the following from the Go module with `espeak-ng` and `ffmpeg` installed and `UIH_RELAY_TOKEN` set.
 

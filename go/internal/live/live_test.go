@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +49,8 @@ func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToo
 }
 
 func TestLiveLoop(t *testing.T) {
+	browserArgs := filepath.Join(t.TempDir(), "browser-args")
+	t.Setenv("UIH_TEST_BROWSER_ARGS", browserArgs)
 	var frame, timeline bytes.Buffer
 	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 2560, 1600)), nil); err != nil {
 		t.Fatal(err)
@@ -57,6 +61,10 @@ func TestLiveLoop(t *testing.T) {
 	secondUtterance := make(chan time.Duration, 1)
 	serverErrors := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(livewire.BrowserHeader) != "1" {
+			serverErrors <- fmt.Errorf("live did not advertise its dedicated browser")
+			return
+		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			serverErrors <- err
@@ -67,6 +75,7 @@ func TestLiveLoop(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv(livewire.TokenEnv, "test")
+	t.Setenv("UIH_LIVE_BROWSER", `["/bin/sh","-c","printf '%s\\n' \"$@\" > \"$UIH_TEST_BROWSER_ARGS\"","mock-chrome","--user-data-dir=/tmp/demo profile"]`)
 	opts, path, err := parse([]string{
 		"--relay-url", server.URL, "--speak", "first", "--speak-at", "1.5", "second",
 		"--speak-at", "20", "should not play", "--timeline", "result.jsonl",
@@ -89,6 +98,10 @@ func TestLiveLoop(t *testing.T) {
 	}
 	if clientErr != nil {
 		t.Fatal(clientErr)
+	}
+	args, err := os.ReadFile(browserArgs)
+	if want := "--user-data-dir=/tmp/demo profile\nfile:///tmp/fish%20%231.html\n"; string(args) != want || err != nil {
+		t.Fatalf("browser arguments %q (%v), want %q", args, err, want)
 	}
 	if delay := <-secondUtterance; delay < 1400*time.Millisecond || delay > 2500*time.Millisecond {
 		t.Errorf("--speak-at reached the relay at %s from first utterance start", delay)
@@ -123,7 +136,7 @@ func TestLiveLoop(t *testing.T) {
 			t.Fatalf("done was missing its summary: %+v", e)
 		}
 	}
-	if want := "request_end first_tool_call tool_call tool_call tool_call tool_call tool_call request_end tool_call done"; strings.Join(events, " ") != want {
+	if want := "request_end first_tool_call tool_call tool_call tool_call tool_call tool_call tool_call request_end tool_call done"; strings.Join(events, " ") != want {
 		t.Fatalf("timeline events %v, want %s", events, want)
 	}
 }
@@ -196,6 +209,7 @@ func exerciseLive(ctx context.Context, conn *websocket.Conn, delay chan<- time.D
 				{ID: "3", Name: "open_app", Args: json.RawMessage(`{"name":"TextEdit"}`)},
 				{ID: "4", Name: "type_text", Args: json.RawMessage(`{"text":"fish"}`)},
 				{ID: "5", Name: "press_keys", Args: json.RawMessage(`{"keys":"cmd+s"}`)},
+				{ID: "7", Name: "open_in_browser", Args: json.RawMessage(`{"path_or_url":"/tmp/fish #1.html"}`)},
 			}
 		}
 		if err := livewire.Write(ctx, conn, livewire.Message{Type: "tool_calls", Calls: calls}); err != nil {

@@ -11,14 +11,7 @@ import signal
 import subprocess
 import sys
 import time
-
-CHROME_URL = '''
-if application "Google Chrome" is running then
-    tell application "Google Chrome"
-        if (count of windows) > 0 then return URL of active tab of front window
-    end tell
-end if
-'''
+from urllib.request import build_opener, ProxyHandler
 
 BACKGROUND = re.compile(r"(?:^|[;{])\s*background(?:-color)?\s*:\s*([^;}]+)", re.I)
 BLUE_NAMES = {
@@ -36,18 +29,20 @@ def fish_path():
     return Path.home() / "Desktop" / "fish.html"
 
 
-def chrome_url(timeout=3):
+def chrome_url(port, timeout=3):
     try:
-        result = subprocess.run(
-            ["osascript", "-e", CHROME_URL], capture_output=True, text=True, timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return "", "Timed out querying Google Chrome's active tab"
-    except OSError:
-        return "", "Could not run osascript to query Google Chrome"
-    if result.returncode:
-        return "", "Could not query Google Chrome's active tab: " + result.stderr.strip()
-    return result.stdout.strip(), ""
+        opener = build_opener(ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/json", timeout=timeout) as response:
+            targets = json.load(response)
+        if not isinstance(targets, list):
+            raise ValueError("expected a list of CDP targets")
+    except (OSError, ValueError) as exc:
+        return "", f"Could not query dedicated Chrome on port {port}: {exc}"
+    # Chrome lists targets in most recently active order.
+    for target in targets:
+        if isinstance(target, dict) and target.get("type") == "page" and isinstance(target.get("url"), str):
+            return target["url"], ""
+    return "", "Dedicated Chrome returned no page tab"
 
 
 def fish_url(url):
@@ -78,7 +73,7 @@ def interrupted(_signum, _frame):
     raise InterruptedError("Live demo interrupted")
 
 
-def run(out, limit, command):
+def run(out, limit, chrome_port, command):
     screen = out / "screen.mov"
     if shutil.which("ffmpeg"):
         recorder = [
@@ -122,7 +117,7 @@ def run(out, limit, command):
                 result = live.poll()
                 remaining = deadline - time.monotonic()
                 if not opened and remaining > 0:
-                    url, _ = chrome_url(timeout=min(0.5, remaining))
+                    url, _ = chrome_url(chrome_port, timeout=min(0.5, remaining))
                     if fish_url(url):
                         record("fish_opened")
                         opened = True
@@ -140,6 +135,9 @@ def run(out, limit, command):
                 record("live_end", elapsed_ms=round((time.monotonic() - start) * 1000))
                 stop_process(live)
             stop_process(recording, signal.SIGINT, grace=10)
+        # The launcher shuts down this Chrome instance after we return.
+        url, error = chrome_url(chrome_port)
+        (out / "chrome-tab.json").write_text(json.dumps({"url": url, "error": error}) + "\n", encoding="utf-8")
         if (not screen.is_file() or not screen.stat().st_size) and result == 0:
             raise RuntimeError("Screen recorder produced no video. See recording.log.")
         return result if result >= 0 else 128 - result
@@ -287,9 +285,15 @@ def check(out):
                 reasons.append("No blue-ish background color found in the HTML")
             if len(page.names) < 3:
                 reasons.append("Fewer than three distinct names in list items or headings")
-    url, error = chrome_url()
+    try:
+        tab = json.loads((out / "chrome-tab.json").read_text(encoding="utf-8"))
+        url, error = tab["url"], tab["error"]
+        if not isinstance(url, str) or not isinstance(error, str):
+            raise ValueError("invalid URL or error in Chrome tab snapshot")
+    except (OSError, ValueError, KeyError, TypeError):
+        url, error = "", "Dedicated Chrome tab snapshot is missing or invalid"
     if not fish_url(url):
-        reasons.append(error or "Chrome's front tab URL does not end with fish.html")
+        reasons.append(error or "Dedicated Chrome's tab URL does not end with fish.html")
 
     metrics = timings(out)
     report = {"pass": not reasons, "reasons": reasons, "chrome_url": url, "timings": metrics}
@@ -304,7 +308,7 @@ if __name__ == "__main__":
     try:
         mode, directory, *args = sys.argv[1:]
         if mode == "run":
-            sys.exit(run(Path(directory), int(args[0]), args[1:]))
+            sys.exit(run(Path(directory), int(args[0]), int(args[1]), args[2:]))
         if mode == "check":
             sys.exit(check(Path(directory)))
         raise ValueError(f"Unknown mode: {mode}")

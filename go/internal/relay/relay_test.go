@@ -18,11 +18,11 @@ import (
 )
 
 func TestRelay(t *testing.T) {
-	t.Run("integration", func(t *testing.T) { testRelay(t, "") })
-	t.Run("direct", func(t *testing.T) { testRelay(t, "test-gemini-key") })
+	t.Run("integration", func(t *testing.T) { testRelay(t, "", false) })
+	t.Run("direct", func(t *testing.T) { testRelay(t, "test-gemini-key", true) })
 }
 
-func testRelay(t *testing.T, modelKey string) {
+func testRelay(t *testing.T, modelKey string, browser bool) {
 	t.Helper()
 	const token = "test-relay-token"
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -94,6 +94,9 @@ func testRelay(t *testing.T, modelKey string) {
 	}
 
 	header := http.Header{"Authorization": {"Bearer " + token}}
+	if browser {
+		header.Set(livewire.BrowserHeader, "1")
+	}
 	mac, err := livewire.Dial(ctx, endpoint, header)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +152,13 @@ func testRelay(t *testing.T, modelKey string) {
 		case raw := <-directions:
 			if !strings.Contains(string(raw), want) {
 				t.Errorf("expected %s in model message %s", want, raw)
+			}
+			if want == `"model":"models/gemini-test"` {
+				for _, marker := range []string{`"name":"open_in_browser"`, `"path_or_url"`, "Never click Chrome in the Dock"} {
+					if strings.Contains(string(raw), marker) != browser {
+						t.Errorf("unexpected presence of %q in setup %s", marker, raw)
+					}
+				}
 			}
 		case <-ctx.Done():
 			t.Fatal("timed out reading model messages")

@@ -22,6 +22,8 @@ if [ "$#" -ne 1 ] || ! [ "$limit" -gt 0 ] 2>/dev/null; then
 fi
 [ "$(uname -s)" = Darwin ] || { echo "The live demo requires macOS." >&2; exit 1; }
 : "${BH_COMPUTER_USE_COMMAND:?Set BH_COMPUTER_USE_COMMAND to the signed Mac Tools app}"
+chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+[ -x "$chrome" ] || { echo "Install Google Chrome in /Applications." >&2; exit 1; }
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 case $1 in
@@ -31,7 +33,7 @@ esac
 umask 077
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
-for name in timeline.jsonl observations.jsonl screen.mov relay.log recording.log check.json; do
+for name in timeline.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json; do
     if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
         printf 'Output already exists: %s\n' "$out/$name" >&2
         exit 1
@@ -44,21 +46,43 @@ UIH_RELAY_TOKEN=$(openssl rand -hex 32)
 UIH_RELAY_URL="http://127.0.0.1:$port"
 export UIH_RELAY_TOKEN UIH_RELAY_URL
 
-osascript >/dev/null <<'APPLESCRIPT'
-with timeout of 15 seconds
-    if application "TextEdit" is running then tell application "TextEdit" to quit
-    if application "Google Chrome" is running then tell application "Google Chrome" to quit
-end timeout
-repeat 40 times
-    if not (application "TextEdit" is running) and not (application "Google Chrome" is running) then return
-    delay 0.25
-end repeat
-error "TextEdit or Chrome did not quit. Resolve any save or quit prompts."
+osascript - "$HOME/Desktop/fish.html" >/dev/null <<'APPLESCRIPT'
+on run argv
+    set fishPath to item 1 of argv
+    if application "TextEdit" is not running then return
+    with timeout of 15 seconds
+        tell application "TextEdit"
+            set changedDocuments to every document whose modified is true
+            repeat with changedDocument in changedDocuments
+                considering case
+                    if path of changedDocument is not fishPath then
+                        error "TextEdit has unsaved changes in another document. Save or close it before running the demo."
+                    end if
+                end considering
+            end repeat
+            repeat with changedDocument in changedDocuments
+                close changedDocument saving no
+            end repeat
+            quit
+        end tell
+    end timeout
+    repeat 40 times
+        if application "TextEdit" is not running then return
+        delay 0.25
+    end repeat
+    error "TextEdit did not quit. Resolve any save or quit prompts."
+end run
 APPLESCRIPT
 rm -f "$HOME/Desktop/fish.html"
+osascript >/dev/null <<'APPLESCRIPT'
+with timeout of 15 seconds
+    tell application "System Events" to set visible of every process whose name is not "Finder" to false
+end timeout
+APPLESCRIPT
 
 relay_pid=
 demo_pid=
+chrome_pid=
 cleanup() {
     status=$?
     trap - 0
@@ -66,6 +90,10 @@ cleanup() {
     if [ -n "$demo_pid" ]; then
         kill -TERM "$demo_pid" 2>/dev/null || :
         wait "$demo_pid" 2>/dev/null || :
+    fi
+    if [ -n "$chrome_pid" ]; then
+        kill -TERM "$chrome_pid" 2>/dev/null || :
+        wait "$chrome_pid" 2>/dev/null || :
     fi
     if [ -n "$relay_pid" ]; then
         kill -TERM "$relay_pid" 2>/dev/null || :
@@ -91,7 +119,26 @@ until curl --noproxy '*' -fsS --max-time 1 "$UIH_RELAY_URL/healthz" >/dev/null 2
     sleep 0.5
 done
 
-python3 "$root/tools/live-demo.py" run "$out" "$limit" "$root/ui-harness" live \
+mkdir "$out/chrome-profile"
+# Chrome selects a free port and records it in its private profile.
+set -- "$chrome" "--user-data-dir=$out/chrome-profile" --no-first-run \
+    --remote-debugging-address=127.0.0.1 --remote-debugging-port=0
+"$@" about:blank >"$out/chrome.log" 2>&1 &
+chrome_pid=$!
+attempts=0
+until [ -s "$out/chrome-profile/DevToolsActivePort" ]; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -ge 60 ] || ! kill -0 "$chrome_pid" 2>/dev/null; then
+        printf 'Dedicated Chrome failed to start. See %s/chrome.log\n' "$out" >&2
+        exit 1
+    fi
+    sleep 0.25
+done
+read -r chrome_port < "$out/chrome-profile/DevToolsActivePort"
+UIH_LIVE_BROWSER=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")
+export UIH_LIVE_BROWSER
+
+python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$root/ui-harness" live \
     --speak "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome." \
     --speak-at 12 "Make the background ocean blue and add three fish with names." \
     --timeline "$out/timeline.jsonl" &

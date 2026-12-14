@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	Path     = "/v1/live"
-	Rate     = 16000
-	TokenEnv = "UIH_RELAY_TOKEN"
-	URLenv   = "UIH_RELAY_URL"
+	Path          = "/v1/live"
+	Rate          = 16000
+	TokenEnv      = "UIH_RELAY_TOKEN"
+	URLenv        = "UIH_RELAY_URL"
+	BrowserHeader = "X-UIH-Live-Browser"
 )
 
 type Message struct {

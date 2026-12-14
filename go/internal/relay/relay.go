@@ -112,7 +112,7 @@ func Handler(config Config) http.Handler {
 		}
 		defer func() { _ = mac.CloseNow() }()
 		livewire.SetLimit(mac)
-		if err := session(r.Context(), mac, config); err != nil {
+		if err := session(r.Context(), mac, config, r.Header.Get(livewire.BrowserHeader) == "1"); err != nil {
 			_ = livewire.Write(r.Context(), mac, livewire.Message{Type: "error", Text: err.Error()})
 		}
 	})
@@ -137,7 +137,7 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
 			_ = json.Unmarshal(call.Args, &args)
 			// Log only declared scalar arguments. Never serialize arbitrary blobs or event bodies.
 			filtered := object{}
-			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary"} {
+			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary", "path_or_url"} {
 				switch value := args[key].(type) {
 				case string:
 					filtered[key] = l.secrets.Replace(value)
@@ -154,7 +154,7 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
 	}
 }
 
-func session(ctx context.Context, mac *websocket.Conn, config Config) error {
+func session(ctx context.Context, mac *websocket.Conn, config Config, browser bool) error {
 	if err := os.MkdirAll(config.LogDir, 0o700); err != nil {
 		return errors.New("cannot create relay log directory")
 	}
@@ -171,7 +171,7 @@ func session(ctx context.Context, mac *websocket.Conn, config Config) error {
 	events.event("session_start", 0, nil)
 	defer events.event("session_end", 0, nil)
 
-	model, err := dialGemini(ctx, config)
+	model, err := dialGemini(ctx, config, browser)
 	if err != nil {
 		events.event("model_setup_failed", 0, nil)
 		return err

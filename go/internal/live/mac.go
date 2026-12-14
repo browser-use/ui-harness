@@ -103,9 +103,10 @@ func target(ctx context.Context, mac backend, args map[string]any) (int32, error
 	return response.PID, nil
 }
 
-func execute(ctx context.Context, mac backend, screen geometry, call livewire.Call) (livewire.Output, error) {
+func execute(ctx context.Context, mac backend, screen geometry, browser []string, call livewire.Call) (livewire.Output, error) {
 	var args struct {
 		Name, Text, Keys, Summary string
+		PathOrURL                 string `json:"path_or_url"`
 		X, Y, DX, DY              *int
 		Seconds                   *float64
 	}
@@ -117,6 +118,9 @@ func execute(ctx context.Context, mac backend, screen geometry, call livewire.Ca
 	switch call.Name {
 	case "open_app":
 		native, mapped["app"] = "launch_app", args.Name
+	case "open_in_browser":
+		err := openInBrowser(ctx, browser, args.PathOrURL)
+		return livewire.Output{OK: err == nil}, err
 	case "type_text", "press_keys":
 		pid, err := target(ctx, mac, nil)
 		if err != nil {

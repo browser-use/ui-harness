@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,6 +85,12 @@ func parse(args []string) (options, string, error) {
 	}
 	if opts.token == "" {
 		return opts, "", errors.New("UIH_RELAY_TOKEN is required")
+	}
+	if command := os.Getenv("UIH_LIVE_BROWSER"); command != "" {
+		if err := json.Unmarshal([]byte(command), &opts.browser); err != nil || len(opts.browser) == 0 ||
+			!filepath.IsAbs(opts.browser[0]) {
+			return opts, "", errors.New("UIH_LIVE_BROWSER must be a JSON argument array with an absolute executable path")
+		}
 	}
 	opts.url, err = endpoint(*relay)
 	return opts, *path, err

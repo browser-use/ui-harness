@@ -20,6 +20,7 @@ type options struct {
 	fps              float64
 	speech           []utterance
 	timeline         io.Writer
+	browser          []string
 }
 
 type timeline struct {
@@ -61,6 +62,7 @@ type work struct {
 
 type session struct {
 	mac       backend
+	browser   []string
 	conn      *websocket.Conn
 	timeline  *timeline
 	frames    sync.Mutex
@@ -72,7 +74,11 @@ type session struct {
 }
 
 func run(ctx context.Context, mac backend, opts options) error {
-	conn, err := livewire.Dial(ctx, opts.url, http.Header{"Authorization": {"Bearer " + opts.token}})
+	header := http.Header{"Authorization": {"Bearer " + opts.token}}
+	if len(opts.browser) != 0 {
+		header.Set(livewire.BrowserHeader, "1")
+	}
+	conn, err := livewire.Dial(ctx, opts.url, header)
 	if err != nil {
 		return err
 	}
@@ -81,7 +87,7 @@ func run(ctx context.Context, mac backend, opts options) error {
 		return err
 	}
 	s := &session{
-		mac: mac, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
+		mac: mac, browser: opts.browser, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
 		timeline: &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), token: opts.token},
 	}
 	if err := s.frame(ctx); err != nil {
@@ -284,7 +290,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 		s.frames.Lock()
 		screen := s.screen
 		s.frames.Unlock()
-		out, err := execute(task.ctx, s.mac, screen, call) //nolint:contextcheck // Derived from this session context when the call was received.
+		out, err := execute(task.ctx, s.mac, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
 		completion = time.Now()
 		if err != nil {
 			out.Error = redact(err.Error(), s.timeline.token)
@@ -333,7 +339,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 }
 func toolName(name string) string {
 	switch name {
-	case "open_app", "click", "type_text", "press_keys", "scroll", "wait", "done":
+	case "open_app", "open_in_browser", "click", "type_text", "press_keys", "scroll", "wait", "done":
 		return name
 	default:
 		return "unknown"
