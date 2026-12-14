@@ -2,6 +2,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import "native.h"
+#include <math.h>
 #include <unistd.h>
 
 static NSMutableArray *elements;
@@ -211,6 +212,28 @@ static int pair(CGEventRef down, CGEventRef up, int pid, uint32_t milliseconds) 
     return 1;
 }
 
+// Mouse events posted at the HID tap move the user's real pointer to the
+// target. Actions save where it was and put it back afterwards, unless the
+// user has moved it themselves in the meantime (the pointer is no longer
+// where the action left it), so agent clicks, drags and scrolls do not
+// steal the pointer from wherever the user parked it.
+static CGPoint pointerLocation(void) {
+    CGEventRef event = CGEventCreate(NULL);
+    CGPoint point = event ? CGEventGetLocation(event) : CGPointZero;
+    if (event) CFRelease(event);
+    return point;
+}
+
+static void restorePointer(CGPoint saved, CGPoint leftAt) {
+    CGPoint now = pointerLocation();
+    if (fabs(now.x - leftAt.x) > 1 || fabs(now.y - leftAt.y) > 1) return;
+    if (fabs(now.x - saved.x) <= 1 && fabs(now.y - saved.y) <= 1) return;
+    CGWarpMouseCursorPosition(saved);
+    // Warping can leave the mouse and cursor dissociated; rejoin them so
+    // the next physical movement continues from the restored position.
+    CGAssociateMouseAndMouseCursorPosition(true);
+}
+
 static BOOL pointBelongsToProcess(int pid, double x, double y) {
     AXUIElementRef system = AXUIElementCreateSystemWide();
     AXUIElementRef element = NULL;
@@ -248,6 +271,7 @@ int cu_options_click(int pid, uint32_t windowID, double x, double y, int button,
     CGMouseButton mouse = button == 2 ? kCGMouseButtonCenter : (button == 1 ? kCGMouseButtonRight : kCGMouseButtonLeft);
     CGEventType downType = button == 2 ? kCGEventOtherMouseDown : (button == 1 ? kCGEventRightMouseDown : kCGEventLeftMouseDown);
     CGEventType upType = button == 2 ? kCGEventOtherMouseUp : (button == 1 ? kCGEventRightMouseUp : kCGEventLeftMouseUp);
+    CGPoint saved = pointerLocation();
     for (int i = 1; i <= count; i++) {
         CGEventRef down = CGEventCreateMouseEvent(NULL, downType, point, mouse);
         CGEventRef up = CGEventCreateMouseEvent(NULL, upType, point, mouse);
@@ -255,9 +279,13 @@ int cu_options_click(int pid, uint32_t windowID, double x, double y, int button,
         if (up) CGEventSetIntegerValueField(up, kCGMouseEventClickState, i);
         if (down) CGEventSetFlags(down, flags);
         if (up) CGEventSetFlags(up, flags);
-        if (!pair(down, up, 0, milliseconds)) return 0;
+        if (!pair(down, up, 0, milliseconds)) {
+            restorePointer(saved, point);
+            return 0;
+        }
         if (i < count) usleep(40000);
     }
+    restorePointer(saved, point);
     return 1;
 }
 
@@ -269,9 +297,11 @@ int cu_scroll_units(int pid, double x, double y, int dx, int dy, int pixels) {
     if (!pointBelongsToProcess(pid, x, y)) return -1;
     CGEventRef event = CGEventCreateScrollWheelEvent(NULL, pixels ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 2, dy, dx);
     if (!event) return 0;
+    CGPoint saved = pointerLocation();
     CGEventSetLocation(event, CGPointMake(x, y));
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
+    restorePointer(saved, CGPointMake(x, y));
     return 1;
 }
 
@@ -294,11 +324,13 @@ int cu_drag(int pid, double x, double y, double endX, double endY) {
             return 0;
         }
     }
+    CGPoint saved = pointerLocation();
     for (int i = 0; i < 4; i++) {
         CGEventPost(kCGHIDEventTap, events[i]);
         CFRelease(events[i]);
         if (i < 3) usleep(20000);
     }
+    restorePointer(saved, to);
     return 1;
 }
 
@@ -306,6 +338,7 @@ int cu_drag(int pid, double x, double y, double endX, double endY) {
 // cursor's own timing so the item moves with it and drops as it arrives.
 int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
     if (!pointBelongsToProcess(pid, x, y) || !pointBelongsToProcess(pid, endX, endY)) return -1;
+    CGPoint saved = pointerLocation();
     CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointMake(x, y), kCGMouseButtonLeft);
     if (!down) return 0;
     CGEventPost(kCGHIDEventTap, down);
@@ -324,9 +357,13 @@ int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
     }
     usleep(20000);
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointMake(endX, endY), kCGMouseButtonLeft);
-    if (!up) return 0;
+    if (!up) {
+        restorePointer(saved, CGPointMake(endX, endY));
+        return 0;
+    }
     CGEventPost(kCGHIDEventTap, up);
     CFRelease(up);
+    restorePointer(saved, CGPointMake(endX, endY));
     return 1;
 }
 
