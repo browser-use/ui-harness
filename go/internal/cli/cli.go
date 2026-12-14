@@ -25,6 +25,8 @@ The MCP server starts the browser daemon on the first browser tool call.
 
 Commands:
   ui-harness mcp              serve browser and configured desktop tools over MCP
+  ui-harness relay            serve a realtime model session for a Mac
+  ui-harness live             run a realtime desktop session on a Mac
   ui-harness --version        print the installed version
   ui-harness --doctor         diagnose install, daemon, and browser state
   ui-harness doctor           same as --doctor

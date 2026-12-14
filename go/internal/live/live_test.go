@@ -1,0 +1,238 @@
+package live
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/browser-use/ui-harness/go/internal/livewire"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type fakeMac struct {
+	jpeg    []byte
+	mu      sync.Mutex
+	actions []string
+}
+
+func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToolResult, error) {
+	mac.mu.Lock()
+	defer mac.mu.Unlock()
+	switch tool {
+	case "screenshot_screen":
+		return &mcp.CallToolResult{
+			Content:           []mcp.Content{&mcp.ImageContent{Data: mac.jpeg, MIMEType: "image/jpeg"}},
+			StructuredContent: map[string]float64{"x_points": 12, "y_points": 8, "width_points": 1440, "height_points": 900},
+		}, nil
+	case "screen_target":
+		return &mcp.CallToolResult{StructuredContent: map[string]int{"pid": 123}}, nil
+	default:
+		encoded, _ := json.Marshal(args)
+		mac.actions = append(mac.actions, tool+" "+string(encoded))
+		return &mcp.CallToolResult{}, nil
+	}
+}
+
+func TestLiveLoop(t *testing.T) {
+	var frame, timeline bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 2560, 1600)), nil); err != nil {
+		t.Fatal(err)
+	}
+	mac := &fakeMac{jpeg: frame.Bytes()}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	secondUtterance := make(chan time.Duration, 1)
+	serverErrors := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			serverErrors <- err
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		serverErrors <- exerciseLive(ctx, conn, secondUtterance)
+	}))
+	defer server.Close()
+	t.Setenv(livewire.TokenEnv, "test")
+	opts, path, err := parse([]string{
+		"--relay-url", server.URL, "--speak", "first", "--speak-at", "1.5", "second",
+		"--speak-at", "20", "should not play", "--timeline", "result.jsonl",
+	})
+	if err != nil || path != "result.jsonl" || len(opts.speech) != 3 || opts.fps != 1 {
+		t.Fatalf("parse: %+v, %s, %v", opts, path, err)
+	}
+	for i := range opts.speech {
+		opts.speech[i].pcm = bytes.Repeat([]byte{byte(i + 1), 0}, livewire.Rate/8)
+	}
+	opts.timeline = &timeline
+	clientErr := run(ctx, mac, opts)
+	select {
+	case err := <-serverErrors:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if clientErr != nil {
+		t.Fatal(clientErr)
+	}
+	if delay := <-secondUtterance; delay < 1400*time.Millisecond || delay > 2500*time.Millisecond {
+		t.Errorf("--speak-at reached the relay at %s from first utterance start", delay)
+	}
+	for i, want := range []string{
+		`click {"pid":123,"x":732,"y":458}`,
+		`scroll {"dx":-3,"dy":4,"pid":123,"x":12,"y":8}`,
+		`launch_app {"app":"TextEdit"}`,
+		`type_text {"pid":123,"text":"fish"}`,
+		`press_key {"key":"cmd+s","pid":123}`,
+	} {
+		if i >= len(mac.actions) || mac.actions[i] != want {
+			t.Fatalf("Mac actions: %v; want entry %d to be %s", mac.actions, i, want)
+		}
+	}
+	dec := json.NewDecoder(&timeline)
+	var events []string
+	lastTime := int64(0)
+	for {
+		var e timelineEvent
+		if err := dec.Decode(&e); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if e.AtMS < lastTime || (e.Event == "tool_call" && (e.LatencyMS == nil || e.OK == nil || !*e.OK)) {
+			t.Fatalf("bad timeline entry %+v", e)
+		}
+		lastTime = e.AtMS
+		events = append(events, e.Event)
+		if e.Event == "done" && e.Summary != "Finished" {
+			t.Fatalf("done was missing its summary: %+v", e)
+		}
+	}
+	if want := "request_end first_tool_call tool_call tool_call tool_call tool_call tool_call request_end tool_call done"; strings.Join(events, " ") != want {
+		t.Fatalf("timeline events %v, want %s", events, want)
+	}
+}
+
+func exerciseLive(ctx context.Context, conn *websocket.Conn, delay chan<- time.Duration) error {
+	if err := livewire.Write(ctx, conn, livewire.Message{Type: "ready"}); err != nil {
+		return err
+	}
+	var frames int
+	var firstSpeech time.Time
+	queued := map[string][]livewire.Message{}
+	read := func(want string) (livewire.Message, error) {
+		if items := queued[want]; len(items) > 0 {
+			queued[want] = items[1:]
+			return items[0], nil
+		}
+		for {
+			var m livewire.Message
+			if err := wsjson.Read(ctx, conn, &m); err != nil {
+				return m, err
+			}
+			switch m.Type {
+			case "frame":
+				frames++
+				if want != "frame" {
+					continue
+				}
+			case "activity_start":
+				if firstSpeech.IsZero() {
+					firstSpeech = time.Now()
+				} else {
+					delay <- time.Since(firstSpeech)
+				}
+			}
+			if m.Type == want {
+				return m, nil
+			}
+			queued[m.Type] = append(queued[m.Type], m)
+		}
+	}
+	frame, err := read("frame")
+	if err != nil {
+		return err
+	}
+	size, err := jpeg.DecodeConfig(bytes.NewReader(frame.Data))
+	if err != nil || size.Width != 1280 || size.Height != 800 {
+		return fmt.Errorf("frame dimensions %v (%v)", size, err)
+	}
+	for turn := 1; turn <= 2; turn++ {
+		if _, err := read("activity_start"); err != nil {
+			return err
+		}
+		for _, length := range []int{3200, 800} {
+			audio, err := read("audio")
+			if err != nil {
+				return err
+			}
+			if len(audio.Data) != length || audio.Data[0] != byte(turn) {
+				return fmt.Errorf("wrong speech chunk on turn %d", turn)
+			}
+		}
+		if _, err := read("activity_end"); err != nil {
+			return err
+		}
+		calls := []livewire.Call{{ID: "6", Name: "done", Args: json.RawMessage(`{"summary":"Finished"}`)}}
+		if turn == 1 {
+			calls = []livewire.Call{
+				{ID: "1", Name: "click", Args: json.RawMessage(`{"x":640,"y":400}`)},
+				{ID: "2", Name: "scroll", Args: json.RawMessage(`{"x":0,"y":0,"dx":-3,"dy":4}`)},
+				{ID: "3", Name: "open_app", Args: json.RawMessage(`{"name":"TextEdit"}`)},
+				{ID: "4", Name: "type_text", Args: json.RawMessage(`{"text":"fish"}`)},
+				{ID: "5", Name: "press_keys", Args: json.RawMessage(`{"keys":"cmd+s"}`)},
+			}
+		}
+		if err := livewire.Write(ctx, conn, livewire.Message{Type: "tool_calls", Calls: calls}); err != nil {
+			return err
+		}
+		reply, err := read("tool_results")
+		if err != nil {
+			return err
+		}
+		if frames < 2 {
+			return fmt.Errorf("tool response preceded the refreshed frame")
+		}
+		if len(reply.Results) != len(calls) {
+			return fmt.Errorf("expected %d results, got %d", len(calls), len(reply.Results))
+		}
+		for i, result := range reply.Results {
+			if result.ID != calls[i].ID || result.Name != calls[i].Name || !result.Response.OK {
+				return fmt.Errorf("bad result %+v", result)
+			}
+		}
+	}
+	return nil
+}
+
+func TestDecodeWAV(t *testing.T) {
+	var wav bytes.Buffer
+	wav.WriteString("RIFF\x00\x00\x00\x00WAVE")
+	wav.WriteString("JUNK\x01\x00\x00\x00x\x00")
+	wav.WriteString("fmt \x10\x00\x00\x00\x01\x00\x01\x00")
+	wav.Write(binary.LittleEndian.AppendUint32(nil, livewire.Rate))
+	wav.Write(binary.LittleEndian.AppendUint32(nil, livewire.Rate*2))
+	wav.WriteString("\x02\x00\x10\x00data\x02\x00\x00\x00\x01\x00")
+	got, err := decodeWAV(wav.Bytes())
+	if err != nil || !bytes.Equal(got, []byte{1, 0}) {
+		t.Fatalf("decodeWAV = %v, %v", got, err)
+	}
+	if _, err := decodeWAV(wav.Bytes()[:wav.Len()-1]); err == nil {
+		t.Fatal("accepted truncated WAV")
+	}
+}

@@ -1,0 +1,338 @@
+// Package live runs a realtime desktop session through a relay.
+package live
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/browser-use/ui-harness/go/internal/livewire"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+type options struct {
+	url, token, text string
+	fps              float64
+	speech           []utterance
+	timeline         io.Writer
+}
+
+type timeline struct {
+	mu    sync.Mutex
+	start time.Time
+	enc   *json.Encoder
+	token string
+}
+
+type timelineEvent struct {
+	Event     string `json:"event"`
+	AtMS      int64  `json:"at_ms"`
+	Input     string `json:"input,omitempty"`
+	Tool      string `json:"tool,omitempty"`
+	LatencyMS *int64 `json:"latency_ms,omitempty"`
+	OK        *bool  `json:"ok,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+}
+
+func (t *timeline) record(event timelineEvent) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	event.AtMS = time.Since(t.start).Milliseconds()
+	if err := t.enc.Encode(event); err != nil {
+		return errors.New("cannot write timeline")
+	}
+	return nil
+}
+
+type work struct {
+	call   livewire.Call
+	ctx    context.Context
+	cancel context.CancelFunc
+	output *livewire.Output
+}
+
+type session struct {
+	mac       backend
+	conn      *websocket.Conn
+	timeline  *timeline
+	frames    sync.Mutex
+	screen    geometry
+	captured  time.Time
+	refreshed chan struct{}
+	pending   sync.Mutex
+	calls     map[string]context.CancelFunc
+}
+
+func run(ctx context.Context, mac backend, opts options) error {
+	conn, err := livewire.Dial(ctx, opts.url, http.Header{"Authorization": {"Bearer " + opts.token}})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.CloseNow() }()
+	if err := awaitReady(ctx, conn); err != nil {
+		return err
+	}
+	s := &session{
+		mac: mac, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
+		timeline: &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), token: opts.token},
+	}
+	if err := s.frame(ctx); err != nil {
+		return err
+	}
+	start := time.Now()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	batches := make(chan []work, 8)
+	workers := []func() error{
+		func() error { return s.receive(ctx, batches) },
+		func() error { return s.actions(ctx, batches) },
+		func() error { return s.inputs(ctx, opts, start) },
+		func() error {
+			interval := time.Duration(float64(time.Second) / opts.fps)
+			for {
+				if err := waitUntil(ctx, time.Now().Add(interval)); err != nil {
+					return err
+				}
+				if err := s.frame(ctx); err != nil {
+					return err
+				}
+			}
+		},
+	}
+	results := make(chan error, len(workers))
+	for _, worker := range workers {
+		go func() { results <- worker() }()
+	}
+	err = <-results
+	cancel()
+	for range len(workers) - 1 {
+		// The relay can disconnect as soon as it receives the final tool result.
+		if workerErr := <-results; workerErr == nil {
+			err = nil
+		}
+	}
+	return err
+}
+
+func awaitReady(ctx context.Context, conn *websocket.Conn) error {
+	ready, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var msg livewire.Message
+	if err := wsjson.Read(ready, conn, &msg); err != nil {
+		return errors.New("relay did not open a model session")
+	}
+	if msg.Type == "error" {
+		return errors.New(msg.Text)
+	}
+	if msg.Type != "ready" {
+		return errors.New("unexpected relay setup response")
+	}
+	return nil
+}
+
+func (s *session) send(ctx context.Context, msg livewire.Message) error {
+	return livewire.Write(ctx, s.conn, msg)
+}
+
+func (s *session) frame(ctx context.Context) error {
+	started := time.Now()
+	data, screen, err := capture(ctx, s.mac)
+	if err != nil {
+		return err
+	}
+	s.frames.Lock()
+	defer s.frames.Unlock()
+	if err := s.send(ctx, livewire.Message{Type: "frame", Data: data}); err != nil {
+		return err
+	}
+	s.screen, s.captured = screen, started
+	close(s.refreshed)
+	s.refreshed = make(chan struct{})
+	return nil
+}
+
+// Wait for a frame captured after the action, without exceeding the normal frame rate.
+func (s *session) refreshAfter(ctx context.Context, action time.Time) error {
+	for {
+		s.frames.Lock()
+		fresh := s.captured.After(action)
+		refreshed := s.refreshed
+		s.frames.Unlock()
+		if fresh {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-refreshed:
+		}
+	}
+}
+
+func (s *session) inputs(ctx context.Context, opts options, start time.Time) error {
+	if opts.text != "" {
+		if err := s.timeline.record(timelineEvent{Event: "request_end", Input: "text"}); err != nil {
+			return err
+		}
+		if err := s.send(ctx, livewire.Message{Type: "text", Text: opts.text}); err != nil {
+			return err
+		}
+	}
+	for _, request := range opts.speech {
+		if err := waitUntil(ctx, start.Add(request.at)); err != nil {
+			return err
+		}
+		if err := streamSpeech(ctx, request.pcm, func(msg livewire.Message) error { return s.send(ctx, msg) }); err != nil {
+			return err
+		}
+		if err := s.timeline.record(timelineEvent{Event: "request_end", Input: "speech"}); err != nil {
+			return err
+		}
+		if err := s.send(ctx, livewire.Message{Type: "activity_end"}); err != nil {
+			return err
+		}
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (s *session) receive(ctx context.Context, batches chan<- []work) error {
+	first := true
+	for {
+		var msg livewire.Message
+		if err := wsjson.Read(ctx, s.conn, &msg); err != nil {
+			return errors.New("relay connection closed")
+		}
+		switch msg.Type {
+		case "tool_calls":
+			if len(msg.Calls) == 0 {
+				continue
+			}
+			if first {
+				if err := s.timeline.record(timelineEvent{Event: "first_tool_call", Tool: toolName(msg.Calls[0].Name)}); err != nil {
+					return err
+				}
+				first = false
+			}
+			s.pending.Lock()
+			batch := make([]work, 0, len(msg.Calls))
+			for _, call := range msg.Calls {
+				if s.calls[call.ID] != nil {
+					continue
+				}
+				task, cancel := context.WithCancel(ctx)
+				s.calls[call.ID] = cancel
+				batch = append(batch, work{call: call, ctx: task, cancel: cancel})
+			}
+			s.pending.Unlock()
+			select {
+			case batches <- batch:
+			default:
+				return errors.New("too many pending model tool calls")
+			}
+		case "tool_cancel":
+			s.pending.Lock()
+			for _, id := range msg.IDs {
+				if cancel := s.calls[id]; cancel != nil {
+					cancel()
+				}
+			}
+			s.pending.Unlock()
+		case "error":
+			return errors.New(msg.Text)
+		case "model_audio":
+			// Playback is phase 2.
+		default:
+			return errors.New("unexpected relay message")
+		}
+	}
+}
+
+func (s *session) actions(ctx context.Context, batches <-chan []work) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case batch := <-batches:
+			done, err := s.act(ctx, batch)
+			if done || err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *session) act(ctx context.Context, batch []work) (bool, error) {
+	var completion time.Time
+	var done bool
+	for i := range batch {
+		task := &batch[i]
+		if task.ctx.Err() != nil {
+			continue
+		}
+		call := task.call
+		start := time.Now()
+		s.frames.Lock()
+		screen := s.screen
+		s.frames.Unlock()
+		out, err := execute(task.ctx, s.mac, screen, call) //nolint:contextcheck // Derived from this session context when the call was received.
+		completion = time.Now()
+		if err != nil {
+			out.Error = redact(err.Error(), s.timeline.token)
+		}
+		latency := completion.Sub(start).Milliseconds()
+		if err := s.timeline.record(timelineEvent{Event: "tool_call", Tool: toolName(call.Name), LatencyMS: &latency, OK: &out.OK}); err != nil {
+			return false, err
+		}
+		if task.ctx.Err() == nil {
+			task.output = &out
+			if call.Name == "done" && out.OK {
+				done = true
+				break
+			}
+		}
+	}
+	if !done && !completion.IsZero() {
+		if err := s.refreshAfter(ctx, completion); err != nil {
+			return false, err
+		}
+	}
+
+	results := make([]livewire.Result, 0, len(batch))
+	var summary string
+	s.pending.Lock()
+	for _, task := range batch {
+		if task.output != nil && task.ctx.Err() == nil {
+			results = append(results, livewire.Result{ID: task.call.ID, Name: task.call.Name, Response: *task.output})
+			if task.call.Name == "done" {
+				summary = task.output.Summary
+			}
+		}
+		delete(s.calls, task.call.ID)
+		task.cancel()
+	}
+	s.pending.Unlock()
+	if len(results) != 0 {
+		if err := s.send(ctx, livewire.Message{Type: "tool_results", Results: results}); err != nil {
+			return false, err
+		}
+	}
+	if summary != "" {
+		return true, s.timeline.record(timelineEvent{Event: "done", Summary: redact(summary, s.timeline.token)})
+	}
+	return false, nil
+}
+func toolName(name string) string {
+	switch name {
+	case "open_app", "click", "type_text", "press_keys", "scroll", "wait", "done":
+		return name
+	default:
+		return "unknown"
+	}
+}

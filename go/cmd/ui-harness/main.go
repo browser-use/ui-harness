@@ -8,8 +8,10 @@ import (
 	"github.com/browser-use/ui-harness/go/internal/cli"
 	"github.com/browser-use/ui-harness/go/internal/computeruse"
 	"github.com/browser-use/ui-harness/go/internal/ipc"
+	"github.com/browser-use/ui-harness/go/internal/live"
 	"github.com/browser-use/ui-harness/go/internal/mcpserver"
 	"github.com/browser-use/ui-harness/go/internal/paths"
+	"github.com/browser-use/ui-harness/go/internal/relay"
 	"github.com/browser-use/ui-harness/go/internal/telemetry"
 	"github.com/browser-use/ui-harness/go/internal/version"
 )
@@ -37,6 +39,10 @@ func main() {
 		os.Exit(telemetry.RunSender())
 	case "__mac-tools-stdio":
 		os.Exit(computeruse.RunRelay(args[1:]))
+	case "live":
+		os.Exit(live.CLI(args[1:], computerCommand))
+	case "relay":
+		os.Exit(relay.CLI(args[1:]))
 	case "mcp":
 		os.Exit(mcpserver.Run(version.Version, computerCommand))
 	}
