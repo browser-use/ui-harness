@@ -394,11 +394,12 @@ int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
         usleep(16667);
         if (!userMoved && !pointerAt(leftAt)) userMoved = YES;
         double p = cu_cursor_progress(frame / 60.0);
-        leftAt = CGPointMake(x + (endX - x) * p, y + (endY - y) * p);
-        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, leftAt, kCGMouseButtonLeft);
+        CGPoint next = CGPointMake(x + (endX - x) * p, y + (endY - y) * p);
+        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, next, kCGMouseButtonLeft);
         if (drag) {
             CGEventPost(kCGHIDEventTap, drag);
             CFRelease(drag);
+            leftAt = next;
         }
         if (p >= 1) break;
     }
@@ -406,7 +407,7 @@ int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
     if (!userMoved && !pointerAt(leftAt)) userMoved = YES;
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointMake(endX, endY), kCGMouseButtonLeft);
     if (!up) {
-        restorePointer(saved, CGPointMake(endX, endY), userMoved);
+        restorePointer(saved, leftAt, userMoved);
         return 0;
     }
     CGEventPost(kCGHIDEventTap, up);
