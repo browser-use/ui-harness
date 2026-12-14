@@ -65,6 +65,10 @@ func command(configured string) (string, []string, error) {
 
 func (b *Backend) Close() error { return b.session.Close() }
 
+func (b *Backend) Call(ctx context.Context, tool string, args any) (*mcp.CallToolResult, error) {
+	return b.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+}
+
 // Gate runs before each desktop tool call; an error refuses the call, and
 // done runs when the call ends.
 type Gate func(ctx context.Context, tool string, readOnly bool, args json.RawMessage) (done func(), err error)
@@ -96,7 +100,7 @@ func register(ctx context.Context, server *mcp.Server, session *mcp.ClientSessio
 		name := tool.Name[len("computer_"):]
 		readOnly := false
 		switch name {
-		case "list_apps", "list_windows", "inspect_window", "screenshot", "screenshot_screen":
+		case "list_apps", "list_windows", "inspect_window", "screenshot", "screenshot_screen", "screen_target":
 			tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
 			readOnly = true
 		}

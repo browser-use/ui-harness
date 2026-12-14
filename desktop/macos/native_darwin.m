@@ -211,16 +211,26 @@ static int pair(CGEventRef down, CGEventRef up, int pid, uint32_t milliseconds) 
     return 1;
 }
 
-static BOOL pointBelongsToProcess(int pid, double x, double y) {
+int cu_frontmost_pid(void) {
+    @autoreleasepool {
+        return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    }
+}
+
+int cu_point_pid(double x, double y) {
     AXUIElementRef system = AXUIElementCreateSystemWide();
     AXUIElementRef element = NULL;
     AXError result = AXUIElementCopyElementAtPosition(system, x, y, &element);
     CFRelease(system);
-    if (result != kAXErrorSuccess || !element) return NO;
+    if (result != kAXErrorSuccess || !element) return 0;
     pid_t actual = 0;
-    BOOL matches = AXUIElementGetPid(element, &actual) == kAXErrorSuccess && actual == pid;
+    AXError pidError = AXUIElementGetPid(element, &actual);
     CFRelease(element);
-    return matches;
+    return pidError == kAXErrorSuccess ? actual : 0;
+}
+
+static BOOL pointBelongsToProcess(int pid, double x, double y) {
+    return pid > 0 && cu_point_pid(x, y) == pid;
 }
 
 static BOOL pointHitsWindow(int pid, uint32_t windowID, CGPoint point) {
@@ -526,6 +536,14 @@ unsigned char *cu_capture(uint32_t windowID, size_t *length, char **failure) {
         *why = @"window is unavailable; call list_windows again";
         return nil;
     }, length, failure);
+}
+
+void cu_main_display_bounds(double *x, double *y, double *width, double *height) {
+    CGRect rect = CGDisplayBounds(CGMainDisplayID());
+    *x = rect.origin.x;
+    *y = rect.origin.y;
+    *width = rect.size.width;
+    *height = rect.size.height;
 }
 
 unsigned char *cu_capture_screen(size_t *length, char **failure) {

@@ -163,8 +163,21 @@ type screenOutput struct {
 	Height   int    `json:"height_px"`
 }
 type screenImage struct {
-	Width  int `json:"width_px"`
-	Height int `json:"height_px"`
+	Width        int     `json:"width_px"`
+	Height       int     `json:"height_px"`
+	XPoints      float64 `json:"x_points"`
+	YPoints      float64 `json:"y_points"`
+	WidthPoints  float64 `json:"width_points"`
+	HeightPoints float64 `json:"height_points"`
+}
+
+type screenTargetInput struct {
+	X *float64 `json:"x,omitempty"`
+	Y *float64 `json:"y,omitempty"`
+}
+
+type screenTarget struct {
+	PID int32 `json:"pid"`
 }
 type status struct {
 	OK bool `json:"ok"`
@@ -359,6 +372,24 @@ func (d *desktop) register(s *mcp.Server) {
 		})
 	})
 
+	add(s, "screen_target", "Get the frontmost app PID, or the PID under x and y in desktop points.", func(_ context.Context, in screenTargetInput) (screenTarget, error) {
+		var pid C.int
+		switch {
+		case in.X == nil && in.Y == nil:
+			pid = C.cu_frontmost_pid()
+		case in.X != nil && in.Y != nil:
+			if err := checkAccessibility(); err != nil {
+				return screenTarget{}, err
+			}
+			pid = C.cu_point_pid(C.double(*in.X), C.double(*in.Y))
+		default:
+			return screenTarget{}, errors.New("provide both x and y, or neither")
+		}
+		if pid <= 0 {
+			return screenTarget{}, errors.New("no application at the requested target")
+		}
+		return screenTarget{int32(pid)}, nil
+	})
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture the specified macOS window as a PNG image. Use a window ID from list_windows."}, d.screenshot)
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot_screen", Description: "Capture the whole main display as a JPEG image, at most 2560 pixels wide."}, d.screenshotScreen)
 }
@@ -394,11 +425,14 @@ func (d *desktop) screenshotScreen(ctx context.Context, _ *mcp.CallToolRequest, 
 	}
 	var length C.size_t
 	var failure *C.char
-	image, width, height, err := decodeCapture("screen", C.cu_capture_screen(&length, &failure), length, failure)
+	var x, y, widthPoints, heightPoints C.double
+	C.cu_main_display_bounds(&x, &y, &widthPoints, &heightPoints)
+	raw := C.cu_capture_screen(&length, &failure)
+	image, width, height, err := decodeCapture("screen", raw, length, failure)
 	if err != nil {
 		return nil, screenImage{}, err
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{image}}, screenImage{width, height}, nil
+	return &mcp.CallToolResult{Content: []mcp.Content{image}}, screenImage{width, height, float64(x), float64(y), float64(widthPoints), float64(heightPoints)}, nil
 }
 
 // decodeCapture takes ownership of a native capture's image buffer or failure message.
