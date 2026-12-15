@@ -66,7 +66,7 @@ func TestLocalStopDuringRelaySetup(t *testing.T) {
 		if !strings.HasSuffix(script, onScreenWindows) {
 			t.Fatalf("unexpected AppKit query: %s", script)
 		}
-		return []byte("[]"), nil
+		return []byte(finderWindows), nil
 	})
 	if err != nil {
 		t.Fatal(err)

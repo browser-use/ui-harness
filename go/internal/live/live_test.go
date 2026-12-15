@@ -82,7 +82,7 @@ func TestLegacyMacTools(t *testing.T) {
 	mac, err := newDesktop(ctx, backend, func(_ context.Context, script string) ([]byte, error) {
 		switch {
 		case strings.HasSuffix(script, onScreenWindows):
-			return []byte("[]"), nil
+			return []byte(finderWindows), nil
 		case script == displaySize:
 			sizeQueries++
 			return []byte(`{"width_points":1440,"height_points":900}`), nil
@@ -170,7 +170,7 @@ func TestLiveLoop(t *testing.T) {
 	defer cancel()
 	mac, err := newDesktop(ctx, backend, func(_ context.Context, script string) ([]byte, error) {
 		if strings.HasSuffix(script, onScreenWindows) {
-			return []byte("[]"), nil
+			return []byte(finderWindows), nil
 		}
 		return nil, fmt.Errorf("unexpected AppKit query")
 	})

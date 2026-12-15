@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+const finderWindow = `{"owner":"Finder","pid":12,"layer":0,"bounds":{"width_points":100,"height_points":100}}`
+const finderWindows = `[` + finderWindow + `]`
+
 func TestPrivacyStartup(t *testing.T) {
 	const trusted = `
 		{"owner":"Google Chrome","pid":42,"layer":0,"bounds":{"width_points":100,"height_points":100}},
@@ -27,22 +30,24 @@ func TestPrivacyStartup(t *testing.T) {
 		after   string
 		wantErr string
 	}{
-		{name: "hidden", after: trusted},
+		{name: "hidden after first poll", after: trusted},
 		{name: "still visible", after: trusted + blocked, wantErr: "Google Chrome, Password Manager"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			queries, hides := 0, 0
+			var hideAttemptedAt time.Time
 			mac := &desktop{privacy: windowPrivacy{chromePID: 42}}
 			mac.runJXA = func(_ context.Context, script string) ([]byte, error) {
 				switch {
 				case strings.HasSuffix(script, onScreenWindows):
 					queries++
-					if queries == 1 {
+					if queries <= 2 {
 						return []byte("[" + trusted + blocked + "]"), nil
 					}
 					return []byte("[" + tc.after + "]"), nil
 				case strings.HasPrefix(script, "const pids = [43,99];"):
 					hides++
+					hideAttemptedAt = time.Now()
 					return nil, nil
 				default:
 					return nil, fmt.Errorf("unexpected query")
@@ -56,8 +61,11 @@ func TestPrivacyStartup(t *testing.T) {
 			} else if err == nil || err.Error() != "live screen sharing blocked by on-screen windows owned by "+tc.wantErr {
 				t.Fatalf("startup: %v", err)
 			}
-			if queries != 2 || hides != 1 {
+			if queries < 3 || hides != 1 {
 				t.Fatalf("queries %d, hide attempts %d", queries, hides)
+			}
+			if elapsed := time.Since(hideAttemptedAt); tc.wantErr != "" && elapsed < 2*time.Second {
+				t.Fatalf("refused before allowing two seconds for windows to hide: %v", elapsed)
 			}
 		})
 	}
@@ -78,7 +86,7 @@ func TestPrivacyFrameMasks(t *testing.T) {
 			if err := jpeg.Encode(&screenshot, white, nil); err != nil {
 				t.Fatal(err)
 			}
-			snapshots := []string{"[]", "[]", banner, banner, overlay, overlay, blocked}
+			snapshots := []string{finderWindows, finderWindows, banner, banner, overlay, overlay, blocked}
 			mac := &desktop{backend: &fakeMac{jpeg: screenshot.Bytes()}}
 			mac.runJXA = func(_ context.Context, script string) ([]byte, error) {
 				if !strings.HasSuffix(script, onScreenWindows) || len(snapshots) == 0 {
@@ -120,9 +128,48 @@ func TestPrivacyFrameMasks(t *testing.T) {
 	}
 }
 
-func TestPrivacyRejectsMissingWindowList(t *testing.T) {
-	mac := &desktop{runJXA: func(context.Context, string) ([]byte, error) { return []byte("null"), nil }}
-	if err := mac.prepareWindows(t.Context()); err == nil {
-		t.Fatal("accepted a missing window list")
+func TestPrivacyWindowListShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		refuse     bool
+	}{
+		{name: "array", data: finderWindows},
+		{name: "single object", data: " \n" + finderWindow + "\n"},
+		{name: "no output", refuse: true},
+		{name: "null", data: "null", refuse: true},
+		{name: "empty array", data: "[]", refuse: true},
+		{name: "bad shape", data: `{"windows":[]}`, refuse: true},
+		{name: "bad JSON", data: "undefined", refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mac := &desktop{runJXA: func(context.Context, string) ([]byte, error) { return []byte(tc.data), nil }}
+			err := mac.prepareWindows(t.Context())
+			if tc.refuse && (err == nil || !strings.Contains(err.Error(), "could not verify on-screen window")) {
+				t.Fatalf("preflight should refuse %q, got %v", tc.data, err)
+			}
+			if !tc.refuse && err != nil {
+				t.Fatalf("preflight should accept %q, got %v", tc.data, err)
+			}
+		})
+	}
+}
+
+func TestPrivacyRefusesPasswordManagers(t *testing.T) {
+	const passwords = `[
+		{"owner":"1Password","pid":91,"layer":3,"bounds":{"width_points":100,"height_points":100}},
+		{"owner":"Passwords","pid":92,"layer":0,"bounds":{"width_points":100,"height_points":100}},
+		{"owner":"Keychain Access","pid":93,"layer":8,"bounds":{"width_points":100,"height_points":100}}]`
+	const want = "live screen sharing blocked by on-screen windows owned by 1Password, Keychain Access, Passwords"
+	mac := &desktop{backend: &fakeMac{}, runJXA: func(_ context.Context, script string) ([]byte, error) {
+		if !strings.HasSuffix(script, onScreenWindows) {
+			t.Fatal("expected a window list query")
+		}
+		return []byte(passwords), nil
+	}}
+	if err := mac.prepareWindows(t.Context()); err == nil || err.Error() != want {
+		t.Fatalf("preflight: %v", err)
+	}
+	if data, _, err := mac.capture(t.Context()); data != nil || err == nil || err.Error() != want {
+		t.Fatalf("capture: got %d bytes, error %v", len(data), err)
 	}
 }

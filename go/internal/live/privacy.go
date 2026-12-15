@@ -1,6 +1,7 @@
 package live
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,15 +30,25 @@ if (helperPath) {
     }
 }
 // OnScreenOnly (1) | ExcludeDesktopElements (16), with no reference window.
-const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17, 0));
-JSON.stringify(windows.map(w => ({
-    owner: w.kCGWindowOwnerName,
-    pid: w.kCGWindowOwnerPID,
-    helper: helperPIDs.has(w.kCGWindowOwnerPID),
-    layer: w.kCGWindowLayer,
-    bounds: {x_points: w.kCGWindowBounds.X, y_points: w.kCGWindowBounds.Y,
-             width_points: w.kCGWindowBounds.Width, height_points: w.kCGWindowBounds.Height}
-})));`
+const ref = $.CGWindowListCopyWindowInfo(17, 0);
+// Cast the CFArrayRef before using NSArray methods.
+const list = ref && ObjC.castRefToObject(ref);
+const windows = [];
+if (list && !list.isNil()) {
+    for (let i = 0; i < list.count; i++) {
+        const w = ObjC.deepUnwrap(list.objectAtIndex(i));
+        const bounds = w.kCGWindowBounds;
+        windows.push({
+            owner: w.kCGWindowOwnerName,
+            pid: w.kCGWindowOwnerPID,
+            helper: helperPIDs.has(w.kCGWindowOwnerPID),
+            layer: w.kCGWindowLayer,
+            bounds: {x_points: bounds.X, y_points: bounds.Y,
+                     width_points: bounds.Width, height_points: bounds.Height}
+        });
+    }
+}
+JSON.stringify(windows);`
 
 type desktopWindow struct {
 	Owner  string
@@ -59,7 +70,7 @@ func (mac *desktop) prepareWindows(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if blocked, _ := mac.privacy.classify(windows); len(blocked) != 0 {
+	if blocked, _ := mac.privacy.classify(windows); len(blocked) != 0 && !slices.ContainsFunc(blocked, passwordManagerWindow) {
 		pids := make([]int32, 0, len(blocked))
 		for _, w := range blocked {
 			if w.PID > 0 && !slices.Contains(pids, w.PID) {
@@ -76,14 +87,26 @@ for (const pid of pids) {
     if (app && !app.isNil() && app.processIdentifier === pid) app.hide;
 }`)
 			cancel()
-			if err := waitUntil(ctx, time.Now().Add(250*time.Millisecond)); err != nil {
-				return err
-			}
-			windows, err = mac.screenWindows(ctx)
-			if err != nil {
-				return err
+			poll, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			for waitUntil(poll, time.Now().Add(100*time.Millisecond)) == nil {
+				current, err := mac.screenWindows(poll)
+				if poll.Err() != nil {
+					break
+				}
+				if err != nil {
+					return err
+				}
+				windows = current
+				blocked, _ := mac.privacy.classify(windows)
+				if len(blocked) == 0 || slices.ContainsFunc(blocked, passwordManagerWindow) {
+					break
+				}
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	_, err = mac.privacy.remember(windows)
 	return err
@@ -94,8 +117,12 @@ func (mac *desktop) screenWindows(ctx context.Context) ([]desktopWindow, error) 
 	defer cancel()
 	path, _ := json.Marshal(mac.privacy.helperPath) //nolint:errchkjson // Strings always encode.
 	data, err := mac.runJXA(query, "const helperPath = "+string(path)+";\n"+onScreenWindows)
+	data = bytes.TrimSpace(data)
+	if bytes.HasPrefix(data, []byte("{")) {
+		data = append(append([]byte{'['}, data...), ']')
+	}
 	var windows []desktopWindow
-	if err != nil || json.Unmarshal(data, &windows) != nil || windows == nil {
+	if err != nil || len(data) == 0 || json.Unmarshal(data, &windows) != nil || len(windows) == 0 {
 		return nil, errors.New("could not verify on-screen windows with Core Graphics")
 	}
 	for _, w := range windows {
@@ -139,6 +166,10 @@ func (p *windowPrivacy) remember(windows []desktopWindow) ([]geometry, error) {
 
 func (p *windowPrivacy) classify(windows []desktopWindow) (blocked []desktopWindow, masks []geometry) {
 	for _, w := range windows {
+		if passwordManagerWindow(w) {
+			blocked = append(blocked, w)
+			continue
+		}
 		if w.Bounds.Width == 0 || w.Bounds.Height == 0 {
 			continue
 		}
@@ -159,6 +190,15 @@ func (p *windowPrivacy) classify(windows []desktopWindow) (blocked []desktopWind
 		}
 	}
 	return blocked, masks
+}
+
+func passwordManagerWindow(w desktopWindow) bool {
+	switch strings.ToLower(w.Owner) {
+	case "1password", "1password 7", "1password 8", "1password mini", "passwords", "keychain access":
+		return true
+	default:
+		return false
+	}
 }
 
 func maskRect(window, screen geometry, pixels image.Rectangle) image.Rectangle {
