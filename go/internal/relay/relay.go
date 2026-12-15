@@ -32,6 +32,7 @@ type Config struct {
 	Scheduling                      string
 	ThinkingLevel                   string
 	ReasoningEffort                 string
+	terraRequestModel               string
 	modelKey                        string
 	modelToken                      string
 	eventFile                       *os.File

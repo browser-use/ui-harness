@@ -15,6 +15,37 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
+func TestTerraRequestModel(t *testing.T) {
+	for _, tc := range []struct{ name, override, want string }{
+		{"override", "public-computer-use-id", "public-computer-use-id"},
+		{"empty", "", "gpt-6.1-terra"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("UIH_TERRA_MODEL", tc.override)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct{ Model string }
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				if body.Model != tc.want {
+					t.Errorf("request model = %q, want %q", body.Model, tc.want)
+				}
+				_, _ = w.Write([]byte(`{"id":"response-1","status":"completed"}`))
+			}))
+			defer provider.Close()
+			config := Config{Model: terraModel}
+			if err := config.configureTerra(provider.URL, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			api := newTerraAPI(config, clientFeatures{})
+			if _, err := api.respond(t.Context(), "", nil, false); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestTerraConversation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

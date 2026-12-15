@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ const (
 )
 
 func (c *Config) configureTerra(base, keyFile, tokenFile string) error {
+	c.terraRequestModel = os.Getenv("UIH_TERRA_MODEL")
 	if tokenFile != "" {
 		return errors.New("UIH_MODEL_TOKEN_FILE is only supported for Gemini Live")
 	}
@@ -55,6 +57,7 @@ type terraAPI struct {
 	client       *http.Client
 	endpoint     string
 	key          string
+	model        string
 	instructions string
 	effort       string
 	tools        []object
@@ -67,6 +70,10 @@ func newTerraAPI(config Config, features clientFeatures) terraAPI {
 	}
 	if !strings.HasSuffix(base, "/v1") {
 		base += "/v1"
+	}
+	model := config.terraRequestModel
+	if model == "" {
+		model = terraModel
 	}
 	effort := config.ReasoningEffort
 	if effort == "" {
@@ -88,7 +95,7 @@ func newTerraAPI(config Config, features clientFeatures) terraAPI {
 				return http.ErrUseLastResponse
 			},
 		},
-		endpoint: base + "/responses", key: config.modelKey,
+		endpoint: base + "/responses", key: config.modelKey, model: model,
 		instructions: desktopInstructions(features), effort: effort, tools: tools,
 	}
 }
@@ -112,7 +119,7 @@ func (api terraAPI) start(ctx context.Context, previousID string, inputs []objec
 
 func (api terraAPI) respond(ctx context.Context, previousID string, inputs []object, finishTurn bool) (terraReply, error) {
 	body := object{
-		"model": terraModel, "input": inputs, "instructions": api.instructions,
+		"model": api.model, "input": inputs, "instructions": api.instructions,
 		"tools": api.tools, "parallel_tool_calls": false,
 		"reasoning": object{"effort": api.effort}, "store": true,
 	}
