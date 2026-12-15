@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"sync"
 	"time"
 
@@ -16,19 +15,19 @@ import (
 )
 
 type options struct {
-	url, token, text string
-	fps              float64
-	speech           []utterance
-	timeline         io.Writer
-	browser          []string
-	mic, voice       bool
+	url, token, proxyToken, text string
+	fps                          float64
+	speech                       []utterance
+	timeline                     io.Writer
+	browser                      []string
+	mic, voice                   bool
 }
 
 type timeline struct {
-	mu    sync.Mutex
-	start time.Time
-	enc   *json.Encoder
-	token string
+	mu     sync.Mutex
+	start  time.Time
+	enc    *json.Encoder
+	tokens []string
 }
 
 type timelineEvent struct {
@@ -77,7 +76,7 @@ type session struct {
 }
 
 func runSession(ctx context.Context, mac *desktop, opts options, control *controls) error {
-	header := http.Header{"Authorization": {"Bearer " + opts.token}}
+	header := opts.relayHeaders()
 	if len(opts.browser) != 0 {
 		header.Set(livewire.BrowserHeader, "1")
 	}
@@ -97,7 +96,7 @@ func runSession(ctx context.Context, mac *desktop, opts options, control *contro
 	}
 	s := &session{
 		mac: mac, control: control, browser: opts.browser, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
-		timeline: &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), token: opts.token},
+		timeline: &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), tokens: []string{opts.token, opts.proxyToken}},
 	}
 	if opts.voice {
 		s.voice = &voiceOutput{mac: mac}
@@ -339,7 +338,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 			}
 		}
 		if err != nil {
-			out.Error = redact(err.Error(), s.timeline.token)
+			out.Error = redact(err.Error(), s.timeline.tokens...)
 		}
 		latency := completion.Sub(start).Milliseconds()
 		if err := s.timeline.record(timelineEvent{Event: "tool_call", Tool: toolName(call.Name), LatencyMS: &latency, OK: &out.OK}); err != nil {
@@ -379,7 +378,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 		}
 	}
 	if summary != "" {
-		return true, s.timeline.record(timelineEvent{Event: "done", Summary: redact(summary, s.timeline.token)})
+		return true, s.timeline.record(timelineEvent{Event: "done", Summary: redact(summary, s.timeline.tokens...)})
 	}
 	return false, nil
 }

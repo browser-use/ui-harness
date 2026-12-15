@@ -203,6 +203,7 @@ func TestModelCredentials(t *testing.T) {
 		name, base, path, wantBase, wantKey string
 	}{
 		{name: "default integration", wantBase: DefaultBase},
+		{name: "explicit exe.dev integration", base: "wss://gemini-voice.int.exe.xyz", wantBase: "wss://gemini-voice.int.exe.xyz"},
 		{name: "custom integration", base: "wss://integration.example", wantBase: "wss://integration.example"},
 		{name: "default direct", path: key, wantBase: directBase, wantKey: "test-key"},
 		{name: "explicit direct", base: directBase + "/", path: key, wantBase: directBase, wantKey: "test-key"},

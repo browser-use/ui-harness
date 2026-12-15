@@ -8,7 +8,6 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
-	"net/http"
 	"os"
 	"os/exec"
 	"testing"
@@ -32,6 +31,11 @@ func TestRelaySmoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	proxyToken, err := proxyCredential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := options{token: os.Getenv(livewire.TokenEnv), proxyToken: proxyToken}
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
 	text := os.Getenv("UIH_SMOKE_TEXT") != ""
@@ -49,7 +53,7 @@ func TestRelaySmoke(t *testing.T) {
 		}
 	}
 	start := time.Now()
-	conn, err := livewire.Dial(ctx, url, http.Header{"Authorization": {"Bearer " + os.Getenv(livewire.TokenEnv)}})
+	conn, err := livewire.Dial(ctx, url, opts.relayHeaders())
 	if err != nil {
 		t.Fatal(err)
 	}

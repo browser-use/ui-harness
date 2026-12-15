@@ -116,9 +116,49 @@ func TestLegacyMacTools(t *testing.T) {
 	}
 }
 
+func TestProxyCredential(t *testing.T) {
+	t.Setenv(proxyTokenFileEnv, "")
+	if token, err := proxyCredential(); token != "" || err != nil {
+		t.Fatal("expected no proxy credential with the environment variable unset")
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, content string
+		mode          os.FileMode
+	}{
+		{name: "insecure mode", content: "fake-token", mode: 0o644},
+		{name: "multiple tokens", content: "first\nsecond\n", mode: 0o600},
+		{name: "empty", mode: 0o600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(dir, tc.name)
+			if err := os.WriteFile(file, []byte(tc.content), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(file, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(proxyTokenFileEnv, file)
+			if token, err := proxyCredential(); token != "" || err == nil {
+				t.Fatal("accepted an invalid proxy token file")
+			}
+		})
+	}
+	t.Setenv(proxyTokenFileEnv, dir)
+	if token, err := proxyCredential(); token != "" || err == nil {
+		t.Fatal("accepted a directory as a proxy token file")
+	}
+}
+
 func TestLiveLoop(t *testing.T) {
 	browserArgs := filepath.Join(t.TempDir(), "browser-args")
 	t.Setenv("UIH_TEST_BROWSER_ARGS", browserArgs)
+	const proxyToken = "fake-proxy-token"
+	proxyFile := filepath.Join(t.TempDir(), "proxy-token")
+	if err := os.WriteFile(proxyFile, []byte(proxyToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(proxyTokenFileEnv, proxyFile)
 	var frame, timeline bytes.Buffer
 	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 2560, 1600)), nil); err != nil {
 		t.Fatal(err)
@@ -135,6 +175,11 @@ func TestLiveLoop(t *testing.T) {
 	secondUtterance := make(chan time.Duration, 1)
 	serverErrors := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !slices.Equal(r.Header.Values("Authorization"), []string{"Bearer test"}) ||
+			!slices.Equal(r.Header.Values("X-Exedev-Authorization"), []string{"Bearer " + proxyToken}) {
+			http.Error(w, "missing or incorrect credentials", http.StatusUnauthorized)
+			return
+		}
 		if r.Header.Get(livewire.BrowserHeader) != "1" {
 			serverErrors <- fmt.Errorf("live did not advertise its dedicated browser")
 			return
@@ -159,7 +204,7 @@ func TestLiveLoop(t *testing.T) {
 		"--speak-at", "20", "should not play", "--timeline", "result.jsonl",
 	})
 	if err != nil || path != "result.jsonl" || len(opts.speech) != 3 || opts.fps != 1 {
-		t.Fatalf("parse: %+v, %s, %v", opts, path, err)
+		t.Fatalf("unexpected parse result for timeline %q: %v", path, err)
 	}
 	for i := range opts.speech {
 		opts.speech[i].pcm = bytes.Repeat([]byte{byte(i + 1), 0}, livewire.Rate/8)

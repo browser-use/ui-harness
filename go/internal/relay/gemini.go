@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -32,23 +30,9 @@ func modelCredentials(base, path string) (string, string, error) {
 	if base != "" && strings.TrimRight(base, "/") != directBase {
 		return "", "", errors.New("with UIH_MODEL_KEY_FILE, UIH_MODEL_BASE must be " + directBase)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode() != 0o600 {
-		return "", "", errors.New("UIH_MODEL_KEY_FILE must be a regular file with mode 0600")
-	}
-	file, err := os.Open(path) //nolint:gosec // Operator-selected key file.
+	key, err := livewire.ReadSecretFile(path, "UIH_MODEL_KEY_FILE", "API key")
 	if err != nil {
-		return "", "", errors.New("cannot open UIH_MODEL_KEY_FILE")
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || info.Mode() != 0o600 {
-		return "", "", errors.New("UIH_MODEL_KEY_FILE must be a regular file with mode 0600")
-	}
-	const maxKeyBytes = 4096
-	raw, err := io.ReadAll(io.LimitReader(file, maxKeyBytes+1))
-	key := strings.TrimSpace(string(raw))
-	if err != nil || len(raw) > maxKeyBytes || key == "" || strings.ContainsFunc(key, func(c rune) bool { return c <= ' ' || c > '~' }) {
-		return "", "", errors.New("UIH_MODEL_KEY_FILE must contain one API key")
+		return "", "", err
 	}
 	return directBase, key, nil
 }

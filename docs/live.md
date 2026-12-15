@@ -1,6 +1,6 @@
 # Live desktop sessions
 
-On the relay VM, set `UIH_RELAY_TOKEN` to a shared secret and start the relay. It listens on port 8000, with HTTPS handled by the exe.dev proxy.
+Set `UIH_RELAY_TOKEN` to a shared secret and start the relay. It listens on port 8000 by default.
 
 ```sh
 ui-harness relay
@@ -10,7 +10,29 @@ The relay serves `GET /healthz` and accepts one authenticated WebSocket at `/v1/
 
 To run the relay directly on the Mac, store the Gemini API key in a regular file with mode `0600` and export `UIH_MODEL_KEY_FILE` with its path. This mode uses `wss://generativelanguage.googleapis.com` by default. If you set `UIH_MODEL_BASE` explicitly in direct mode, use that URL. The relay sends the key in the `x-goog-api-key` handshake header.
 
-On the Mac, set `BH_COMPUTER_USE_COMMAND` to the absolute path of the installed Mac Tools app that has Accessibility and Screen Recording access in the logged-in desktop session. Set `UIH_RELAY_TOKEN` to the same shared secret and `UIH_RELAY_URL` to the relay's HTTPS URL.
+## Relay on a remote VM
+
+On the exe.dev VM, store the shared relay token in a private file at `~/.uih-relay-token` and listen on a port in the range 3000–9999. Leave `UIH_MODEL_KEY_FILE` unset so the integration supplies the model credentials.
+
+```sh
+export UIH_RELAY_TOKEN="$(cat ~/.uih-relay-token)"
+export UIH_MODEL_BASE=wss://gemini-voice.int.exe.xyz
+ui-harness relay --listen :8000
+```
+
+On the Mac, store the same relay token in `~/.uih-relay-token` and the exe.dev proxy token in `~/.uih-proxy-token`. Use regular files with mode `0600` and one token per file. Replace `<vm>` with the VM name and use the port from the relay command.
+
+```sh
+export UIH_RELAY_URL='wss://<vm>.exe.xyz:8000/v1/live'
+export UIH_RELAY_TOKEN="$(cat ~/.uih-relay-token)"
+export UIH_PROXY_TOKEN_FILE="$HOME/.uih-proxy-token"
+```
+
+Live mode sends the proxy credential in `X-Exedev-Authorization`, which the exe.dev HTTPS proxy strips before forwarding. The relay authenticates the session using `Authorization`.
+
+## Run live mode on the Mac
+
+Set `BH_COMPUTER_USE_COMMAND` to the absolute path of the installed Mac Tools app that has Accessibility and Screen Recording access in the logged-in desktop session. Set `UIH_RELAY_TOKEN` to the relay's shared secret and `UIH_RELAY_URL` to its HTTP(S) or WebSocket URL. For a relay running locally, use `http://127.0.0.1:8000`.
 
 Live mode supports the main-branch app and reads display size and the frontmost app from AppKit when the helper lacks those capabilities. It prints one notice to stderr when the live controls, microphone input, voice playback, and highlights are unavailable. Use `--text`, `--speak`, or `--speak-at` with that app.
 
@@ -51,7 +73,7 @@ tools/live-demo.sh --timeout 180 ~/fish-demo
 tools/live-check.sh ~/fish-demo
 ```
 
-The demo uses a fresh loopback relay token and records the main display to `screen.mov`. It uses FFmpeg with AVFoundation when installed and `screencapture` otherwise. The output directory also contains `timeline.jsonl`, `observations.jsonl`, and recorder and relay diagnostics. The second request starts 12 seconds into the live session. The `--timeout` default is 180 seconds and limits the live command, including its startup.
+By default the demo starts a local relay with a fresh loopback token. To use an existing relay, set `UIH_RELAY_URL` and `UIH_RELAY_TOKEN`, plus `UIH_PROXY_TOKEN_FILE` for a relay behind the exe.dev proxy. The demo records the main display to `screen.mov` using FFmpeg with AVFoundation when installed and `screencapture` otherwise. The output directory also contains `timeline.jsonl`, `observations.jsonl`, and diagnostics for the recorder and any local relay. The second request starts 12 seconds into the live session. The `--timeout` default is 180 seconds and limits the live command, including its startup.
 
 The demo starts Chrome with a private profile in the output directory and a free loopback CDP port. Live mode exposes `open_in_browser` when `UIH_LIVE_BROWSER` contains the Chrome command as a JSON array of arguments, including the absolute executable path and the same `--user-data-dir` used at startup. The demo saves the final page URL from Chrome's CDP `/json` endpoint to `chrome-tab.json` before stopping the Chrome PID it started.
 

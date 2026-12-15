@@ -41,11 +41,19 @@ for name in timeline.jsonl observations.jsonl screen.mov relay.log recording.log
     fi
 done
 
-# Select an available loopback port and generate the session token before resetting apps.
-port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-UIH_RELAY_TOKEN=$(openssl rand -hex 32)
-UIH_RELAY_URL="http://127.0.0.1:$port"
+port=
+if [ -n "${UIH_RELAY_URL:-}" ]; then
+    : "${UIH_RELAY_TOKEN:?Set UIH_RELAY_TOKEN for the configured relay}"
+else
+    # Select a loopback port and generate a session token before resetting apps.
+    port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+    UIH_RELAY_TOKEN=$(openssl rand -hex 32)
+    UIH_RELAY_URL="http://127.0.0.1:$port"
+fi
 export UIH_RELAY_TOKEN UIH_RELAY_URL
+if [ -n "${UIH_PROXY_TOKEN_FILE:-}" ]; then
+    export UIH_PROXY_TOKEN_FILE
+fi
 
 osascript - "$HOME/Desktop/fish.html" >/dev/null <<'APPLESCRIPT'
 on run argv
@@ -108,17 +116,19 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"$root/ui-harness" relay --listen "127.0.0.1:$port" >"$out/relay.log" 2>&1 &
-relay_pid=$!
-attempts=0
-until curl --noproxy '*' -fsS --max-time 1 "$UIH_RELAY_URL/healthz" >/dev/null 2>&1; do
-    attempts=$((attempts + 1))
-    if [ "$attempts" -ge 120 ] || ! kill -0 "$relay_pid" 2>/dev/null; then
-        printf 'Relay failed to start. See %s/relay.log\n' "$out" >&2
-        exit 1
-    fi
-    sleep 0.5
-done
+if [ -n "$port" ]; then
+    "$root/ui-harness" relay --listen "127.0.0.1:$port" >"$out/relay.log" 2>&1 &
+    relay_pid=$!
+    attempts=0
+    until curl --noproxy '*' -fsS --max-time 1 "$UIH_RELAY_URL/healthz" >/dev/null 2>&1; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 120 ] || ! kill -0 "$relay_pid" 2>/dev/null; then
+            printf 'Relay failed to start. See %s/relay.log\n' "$out" >&2
+            exit 1
+        fi
+        sleep 0.5
+    done
+fi
 
 mkdir "$out/chrome-profile"
 # Chrome selects a free port and records it in its private profile.

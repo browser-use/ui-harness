@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -21,6 +22,8 @@ import (
 	"github.com/browser-use/ui-harness/go/internal/livewire"
 )
 
+const proxyTokenFileEnv = "UIH_PROXY_TOKEN_FILE"
+
 func CLI(args []string, computerCommand string) int {
 	opts, path, err := parse(args)
 	if errors.Is(err, flag.ErrHelp) {
@@ -33,17 +36,34 @@ func CLI(args []string, computerCommand string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := start(ctx, opts, path, computerCommand); err != nil && ctx.Err() == nil {
-		fmt.Fprintln(os.Stderr, redact(err.Error(), opts.token))
+		fmt.Fprintln(os.Stderr, redact(err.Error(), opts.token, opts.proxyToken))
 		return 1
 	}
 	return 0
 }
 
-func redact(text, token string) string {
-	if token == "" {
-		return text
+func redact(text string, tokens ...string) string {
+	for _, token := range tokens {
+		if token != "" {
+			text = strings.ReplaceAll(text, token, "[redacted]")
+		}
 	}
-	return strings.ReplaceAll(text, token, "[redacted]")
+	return text
+}
+
+func (opts options) relayHeaders() http.Header {
+	header := http.Header{"Authorization": {"Bearer " + opts.token}}
+	if opts.proxyToken != "" {
+		header.Set("X-Exedev-Authorization", "Bearer "+opts.proxyToken)
+	}
+	return header
+}
+
+func proxyCredential() (string, error) {
+	if file := os.Getenv(proxyTokenFileEnv); file != "" {
+		return livewire.ReadSecretFile(file, proxyTokenFileEnv, "token")
+	}
+	return "", nil
 }
 
 func parse(args []string) (options, string, error) {
@@ -87,6 +107,10 @@ func parse(args []string) (options, string, error) {
 	}
 	if opts.token == "" {
 		return opts, "", errors.New("UIH_RELAY_TOKEN is required")
+	}
+	opts.proxyToken, err = proxyCredential()
+	if err != nil {
+		return opts, "", err
 	}
 	if command := os.Getenv("UIH_LIVE_BROWSER"); command != "" {
 		if err := json.Unmarshal([]byte(command), &opts.browser); err != nil || len(opts.browser) == 0 ||
