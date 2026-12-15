@@ -79,8 +79,12 @@ func newTerraAPI(config Config, features clientFeatures) terraAPI {
 	if effort == "" {
 		effort = "low"
 	}
-	if v := os.Getenv("UIH_TERRA_EFFORT"); v != "" {
-		effort = v // override the per-step reasoning effort (e.g. "minimal") for low-latency demos
+	// Override the per-step reasoning effort (e.g. "minimal") for low-latency
+	// demos, but only for values the Responses API accepts: an unknown value
+	// would be rejected with a 400 and abort the task, so ignore it and keep
+	// the configured effort.
+	if v := os.Getenv("UIH_TERRA_EFFORT"); terraEffortValid(v) {
+		effort = v
 	}
 	features.voice = false
 	tools := make([]object, 0)
@@ -116,6 +120,18 @@ func terraImageDetail() string {
 		return "auto"
 	default:
 		return ""
+	}
+}
+
+// terraEffortValid reports whether v is a reasoning effort the Responses API
+// accepts, so an unknown UIH_TERRA_EFFORT value is ignored rather than passed
+// through to a 400 that would abort the task.
+func terraEffortValid(v string) bool {
+	switch v {
+	case "minimal", "low", "medium", "high":
+		return true
+	default:
+		return false
 	}
 }
 

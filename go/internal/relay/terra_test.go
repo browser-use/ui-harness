@@ -28,6 +28,10 @@ func TestTerraEffortOverride(t *testing.T) {
 	if api := newTerraAPI(Config{ReasoningEffort: "medium"}, clientFeatures{}); api.effort != "minimal" {
 		t.Fatalf("env override effort = %q, want minimal", api.effort)
 	}
+	t.Setenv("UIH_TERRA_EFFORT", "lowish")
+	if api := newTerraAPI(Config{ReasoningEffort: "medium"}, clientFeatures{}); api.effort != "medium" {
+		t.Fatalf("invalid env override effort = %q, want the configured medium", api.effort)
+	}
 }
 
 func TestTerraImageDetail(t *testing.T) {
