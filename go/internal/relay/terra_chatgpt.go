@@ -20,6 +20,20 @@ type chatGPTToken struct {
 	path  string
 	mu    sync.Mutex
 	value string
+	seen  []string // every token read, so session logs redact rotated ones too
+}
+
+// redact replaces every token read so far; a nil holder returns s unchanged.
+func (t *chatGPTToken) redact(s string) string {
+	if t == nil {
+		return s
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, token := range t.seen {
+		s = strings.ReplaceAll(s, token, "[redacted]")
+	}
+	return s
 }
 
 func (t *chatGPTToken) current() string {
@@ -34,6 +48,9 @@ func (t *chatGPTToken) reload() (string, error) {
 	value, err := livewire.ReadSecretFileLimit(t.path, "UIH_MODEL_KEY_FILE", "Sign in with ChatGPT access token", 16<<10)
 	if err == nil {
 		t.value = value
+		if !slices.Contains(t.seen, value) {
+			t.seen = append(t.seen, value)
+		}
 	}
 	return value, err
 }
@@ -124,10 +141,22 @@ func terraChatGPTHTTPError(status int, body io.Reader) error {
 		}
 		if err := json.NewDecoder(body).Decode(&payload); err == nil {
 			code := payload.Error.Code
-			if code != "" && len(code) <= 128 && strings.Trim(code, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == "" {
+			if documentedChatGPTCode(code) {
 				return fmt.Errorf("Responses API HTTP %d: %s", status, code)
 			}
 		}
 	}
 	return fmt.Errorf("Responses API HTTP %d", status)
+}
+
+// documentedChatGPTCode reports whether code is one of the error code
+// families OpenAI documents for Sign in with ChatGPT, so no other upstream
+// text reaches the client.
+func documentedChatGPTCode(code string) bool {
+	for _, prefix := range []string{"subscription_sharing_", "chatpass_v2_"} {
+		if rest, ok := strings.CutPrefix(code, prefix); ok {
+			return rest != "" && len(code) <= 64 && strings.Trim(rest, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
+		}
+	}
+	return false
 }

@@ -188,12 +188,17 @@ type eventLog struct {
 	enc     *json.Encoder
 	start   time.Time
 	secrets *strings.Replacer
+	chatGPT *chatGPTToken
+}
+
+func (l *eventLog) redact(s string) string {
+	return l.chatGPT.redact(l.secrets.Replace(s))
 }
 
 func (l *eventLog) event(kind string, size int, calls []livewire.Call, results ...livewire.Result) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	fields := object{"event": l.secrets.Replace(kind), "bytes": size, "elapsed_ms": time.Since(l.start).Milliseconds()}
+	fields := object{"event": l.redact(kind), "bytes": size, "elapsed_ms": time.Since(l.start).Milliseconds()}
 	if len(calls) != 0 {
 		tools := make([]object, 0, len(calls))
 		for _, call := range calls {
@@ -204,12 +209,12 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call, results .
 			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary", "path_or_url", "folder", "w", "h", "label"} {
 				switch value := args[key].(type) {
 				case string:
-					filtered[key] = l.secrets.Replace(value)
+					filtered[key] = l.redact(value)
 				case float64:
 					filtered[key] = value
 				}
 			}
-			tools = append(tools, object{"name": l.secrets.Replace(call.Name), "args": filtered})
+			tools = append(tools, object{"name": l.redact(call.Name), "args": filtered})
 		}
 		fields["tools"] = tools
 	}
@@ -217,8 +222,8 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call, results .
 	for _, result := range results {
 		if !result.Response.OK {
 			failure := object{
-				"name": l.secrets.Replace(result.Name), "ok": false,
-				"error": l.secrets.Replace(result.Response.Error),
+				"name": l.redact(result.Name), "ok": false,
+				"error": l.redact(result.Response.Error),
 			}
 			if result.Response.Position != nil {
 				position := result.Response.Position
@@ -257,7 +262,7 @@ func session(ctx context.Context, mac *websocket.Conn, config Config, features c
 	if config.modelToken != "" {
 		secrets = append(secrets, url.QueryEscape(config.modelToken), "[redacted]", config.modelToken, "[redacted]")
 	}
-	events := &eventLog{enc: json.NewEncoder(file), start: time.Now(), secrets: strings.NewReplacer(secrets...)}
+	events := &eventLog{enc: json.NewEncoder(file), start: time.Now(), secrets: strings.NewReplacer(secrets...), chatGPT: config.chatGPT}
 	events.event("session_start", 0, nil)
 	defer events.event("session_end", 0, nil)
 

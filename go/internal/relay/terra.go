@@ -255,22 +255,24 @@ type terraResponse struct {
 }
 
 func (response terraResponse) reply() (terraReply, error) {
+	items := make([]struct {
+		Type      string
+		CallID    string `json:"call_id"`
+		Name      string
+		Arguments string
+		Content   []struct{ Type, Text, Refusal string }
+	}, len(response.Output))
+	for i, raw := range response.Output {
+		if err := json.Unmarshal(raw, &items[i]); err != nil {
+			return terraReply{}, errors.New("invalid Responses API response")
+		}
+	}
 	if response.Status != "completed" {
 		return terraReply{}, errors.New("Responses API did not complete the turn")
 	}
 	reply := terraReply{id: response.ID}
 	var paragraphs []string
-	for _, raw := range response.Output {
-		var item struct {
-			Type      string
-			CallID    string `json:"call_id"`
-			Name      string
-			Arguments string
-			Content   []struct{ Type, Text, Refusal string }
-		}
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return terraReply{}, errors.New("invalid Responses API response")
-		}
+	for _, item := range items {
 		switch item.Type {
 		case "function_call":
 			var args object

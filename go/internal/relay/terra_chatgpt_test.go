@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/browser-use/ui-harness/go/internal/livewire"
 )
 
 const (
@@ -305,5 +307,50 @@ func TestRelayProvidersUsage(t *testing.T) {
 		if !strings.Contains(string(help), "\n"+want+"\n") {
 			t.Errorf("help for auth %q did not contain %q", auth, want)
 		}
+	}
+}
+
+func TestTerraChatGPTUndocumentedCodeHidden(t *testing.T) {
+	api, _ := testChatGPTAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":{"code":"private_user_data","message":"private message"}}`)
+	})
+	if _, err := api.respond(t.Context(), "", nil, false); err == nil || err.Error() != "Responses API HTTP 403" {
+		t.Fatalf("err = %v, want the bare status", err)
+	}
+}
+
+func TestChatGPTTokenLogRedaction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "access-token")
+	if err := os.WriteFile(path, []byte(testChatGPTToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	token := &chatGPTToken{path: path}
+	if _, err := token.reload(); err != nil {
+		t.Fatal(err)
+	}
+	rotated := testChatGPTToken + "2"
+	if err := os.WriteFile(path, []byte(rotated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := token.reload(); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	events := &eventLog{enc: json.NewEncoder(&out), start: time.Now(), secrets: strings.NewReplacer(), chatGPT: token}
+	args, _ := json.Marshal(map[string]string{"text": "old " + testChatGPTToken + " new " + rotated})
+	events.event("tool_calls", 0, []livewire.Call{{ID: "c", Name: "type_text", Args: args}})
+	if strings.Contains(out.String(), "eyJ") || !strings.Contains(out.String(), "[redacted]") {
+		t.Fatalf("token reached the session log: %s", out.String())
+	}
+}
+
+func TestTerraReplyDecodesBeforeStatus(t *testing.T) {
+	var response terraResponse
+	if err := json.Unmarshal([]byte(`{"id":"r","status":"failed","output":[{"type":"function_call","arguments":1}]}`), &response); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := response.reply(); err == nil || err.Error() != "invalid Responses API response" {
+		t.Fatalf("err = %v", err)
 	}
 }
