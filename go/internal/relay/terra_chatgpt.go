@@ -149,14 +149,19 @@ func terraChatGPTHTTPError(status int, body io.Reader) error {
 	return fmt.Errorf("Responses API HTTP %d", status)
 }
 
-// documentedChatGPTCode reports whether code is one of the error code
-// families OpenAI documents for Sign in with ChatGPT, so no other upstream
-// text reaches the client.
+// documentedChatGPTCode reports whether code is one of the error codes OpenAI
+// documents for Sign in with ChatGPT, so no other upstream text reaches the
+// client.
 func documentedChatGPTCode(code string) bool {
-	for _, prefix := range []string{"subscription_sharing_", "chatpass_v2_"} {
-		if rest, ok := strings.CutPrefix(code, prefix); ok {
-			return rest != "" && len(code) <= 64 && strings.Trim(rest, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
-		}
+	switch code {
+	case "subscription_sharing_user_not_eligible",
+		"subscription_sharing_usage_limit_exceeded",
+		"subscription_sharing_usage_unavailable",
+		"subscription_sharing_unsupported_capability",
+		"subscription_sharing_route_not_supported",
+		"subscription_sharing_invalid_user",
+		"subscription_sharing_user_unavailable":
+		return true
 	}
 	return false
 }

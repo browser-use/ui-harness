@@ -313,7 +313,7 @@ func TestRelayProvidersUsage(t *testing.T) {
 func TestTerraChatGPTUndocumentedCodeHidden(t *testing.T) {
 	api, _ := testChatGPTAPI(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, `{"error":{"code":"private_user_data","message":"private message"}}`)
+		_, _ = io.WriteString(w, `{"error":{"code":"subscription_sharing_private_text","message":"private message"}}`)
 	})
 	if _, err := api.respond(t.Context(), "", nil, false); err == nil || err.Error() != "Responses API HTTP 403" {
 		t.Fatalf("err = %v, want the bare status", err)
