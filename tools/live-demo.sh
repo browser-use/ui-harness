@@ -2,15 +2,15 @@
 set -eu
 
 usage() {
-    printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] <output-directory>\n       PRIVACY_CHECK=1 %s\n' "$0" "$0"
+    printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] <output-directory>\n       [NO_PRIVACY_MASK=1] PRIVACY_CHECK=1 %s\n' "$0" "$0"
 }
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-if [ "${PRIVACY_CHECK:-0}" = 1 ]; then
-    exec "$root/ui-harness" live --privacy-check
-fi
 if [ "${NO_PRIVACY_MASK:-0}" = 1 ]; then
     export UIH_NO_PRIVACY_MASK=1
+fi
+if [ "${PRIVACY_CHECK:-0}" = 1 ]; then
+    exec "$root/ui-harness" live --privacy-check
 fi
 
 limit=300

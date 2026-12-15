@@ -10,10 +10,17 @@ import (
 	"image/draw"
 	"log"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"time"
 )
+
+const noPrivacyMaskEnv = "UIH_NO_PRIVACY_MASK"
+
+func privacyEnforced() bool {
+	return os.Getenv(noPrivacyMaskEnv) != "1" && os.Getenv("NO_PRIVACY_MASK") != "1"
+}
 
 // The window server exposes owner, layer and bounds without Screen Recording
 // access. Keep window titles out of the response entirely.
@@ -63,9 +70,10 @@ type desktopWindow struct {
 type windowPrivacy struct {
 	chromePID  int32
 	helperPath string
-	disabled   bool
 	checked    time.Time
 	masks      []geometry
+	lastFlags  []flaggedWindow
+	auditError string
 }
 
 type privacyWindow struct {
@@ -78,42 +86,63 @@ type privacyWindow struct {
 }
 
 type privacyReport struct {
-	Windows   []privacyWindow `json:"windows"`
-	AfterHide []privacyWindow `json:"after_hide,omitempty"`
-	Verdict   string          `json:"verdict"`
-	Reason    string          `json:"reason"`
+	Windows    []privacyWindow `json:"windows"`
+	AfterHide  []privacyWindow `json:"after_hide,omitempty"`
+	Flagged    []flaggedWindow `json:"flagged"`
+	WouldAbort bool            `json:"would_abort"`
+	WouldMask  bool            `json:"would_mask"`
+	Verdict    string          `json:"verdict"`
+	Reason     string          `json:"reason"`
+}
+
+type flaggedWindow struct {
+	Owner  string   `json:"owner"`
+	Layer  int      `json:"layer"`
+	Bounds geometry `json:"bounds"`
+	Reason string   `json:"reason"`
 }
 
 func (p *windowPrivacy) describe(windows []desktopWindow, hidePIDs []int32) []privacyWindow {
 	result := make([]privacyWindow, 0, len(windows))
+	enforced := privacyEnforced()
 	for _, w := range windows {
 		action := p.action(w)
 		result = append(result, privacyWindow{
 			Owner: w.Owner, Layer: *w.Layer, Bounds: *w.Bounds, AllowListed: action == allowWindow,
-			WouldHide: slices.Contains(hidePIDs, w.PID), WouldMask: action == maskWindow,
+			WouldHide: slices.Contains(hidePIDs, w.PID), WouldMask: enforced && action == maskWindow,
 		})
 	}
 	return result
 }
 
 func (mac *desktop) prepareWindows(ctx context.Context) (report privacyReport, err error) {
-	if mac.privacy.disabled {
-		return privacyReport{Verdict: "WOULD STREAM", Reason: "desktop privacy preflight disabled"}, nil
-	}
 	defer func() {
+		report.WouldAbort = err != nil
 		if err != nil {
 			report.Verdict, report.Reason = "WOULD REFUSE", err.Error()
-		} else {
-			report.Verdict, report.Reason = "WOULD STREAM", "on-screen window privacy preflight passed"
+			return
+		}
+		report.Verdict = "WOULD STREAM"
+		if report.Reason == "" {
+			report.Reason = "on-screen window privacy preflight passed"
 		}
 	}()
-	windows, err := mac.screenWindows(ctx)
+	windows, flags, err := mac.auditWindows(ctx)
+	report.Flagged = flags
+	if !privacyEnforced() {
+		report.Windows = mac.privacy.describe(windows, nil)
+		report.Reason = "on-screen window privacy audit is report-only"
+		if err != nil {
+			report.Reason += ": " + err.Error()
+		}
+		return report, nil
+	}
 	if err != nil {
 		report.Windows = []privacyWindow{}
 		return report, err
 	}
 	var pids []int32
-	if blocked, _ := mac.privacy.classify(windows); len(blocked) != 0 && !slices.ContainsFunc(blocked, passwordManagerWindow) {
+	if blocked, _ := mac.privacy.classify(windows); len(blocked) != 0 && !slices.ContainsFunc(blocked, mustCloseWindow) {
 		for _, w := range blocked {
 			if w.PID > 0 && !slices.Contains(pids, w.PID) {
 				pids = append(pids, w.PID)
@@ -135,7 +164,7 @@ for (const pid of pids) {
 		defer stop()
 		var current []desktopWindow
 		for waitUntil(poll, time.Now().Add(100*time.Millisecond)) == nil {
-			sample, err := mac.screenWindows(poll)
+			sample, flags, err := mac.auditWindows(poll)
 			if poll.Err() != nil {
 				break
 			}
@@ -143,8 +172,13 @@ for (const pid of pids) {
 				return report, err
 			}
 			current = sample
+			for _, flag := range flags {
+				if !slices.Contains(report.Flagged, flag) {
+					report.Flagged = append(report.Flagged, flag)
+				}
+			}
 			blocked, _ := mac.privacy.classify(current)
-			if len(blocked) == 0 || slices.ContainsFunc(blocked, passwordManagerWindow) {
+			if len(blocked) == 0 || slices.ContainsFunc(blocked, mustCloseWindow) {
 				break
 			}
 		}
@@ -156,8 +190,46 @@ for (const pid of pids) {
 	if err := ctx.Err(); err != nil {
 		return report, err
 	}
-	_, err = mac.privacy.remember(windows)
+	masks, err := mac.privacy.remember(windows)
+	report.WouldMask = len(masks) != 0
 	return report, err
+}
+
+func (mac *desktop) auditWindows(ctx context.Context) ([]desktopWindow, []flaggedWindow, error) {
+	windows, err := mac.screenWindows(ctx)
+	flags := []flaggedWindow{}
+	p := &mac.privacy
+	if err != nil {
+		if ctx.Err() == nil && p.auditError != err.Error() {
+			log.Printf("live privacy audit: %s", err)
+			p.auditError = err.Error()
+		}
+		return nil, flags, err
+	}
+	p.auditError = ""
+	for _, w := range windows {
+		var reason string
+		switch p.action(w) {
+		case notificationWindow:
+			reason = "Notification Center visible"
+		case blockWindow:
+			reason = "blocked window"
+		case maskWindow:
+			reason = "mask candidate"
+		default:
+			continue
+		}
+		flags = append(flags, flaggedWindow{Owner: w.Owner, Layer: *w.Layer, Bounds: *w.Bounds, Reason: reason})
+	}
+	if !slices.Equal(p.lastFlags, flags) {
+		for _, flag := range flags {
+			b := flag.Bounds
+			log.Printf("live privacy audit: %s owner=%q layer=%d bounds=(x=%g y=%g width=%g height=%g) points",
+				flag.Reason, flag.Owner, flag.Layer, b.X, b.Y, b.Width, b.Height)
+		}
+		p.lastFlags = flags
+	}
+	return windows, flags, nil
 }
 
 func (mac *desktop) screenWindows(ctx context.Context) ([]desktopWindow, error) {
@@ -182,13 +254,17 @@ func (mac *desktop) screenWindows(ctx context.Context) ([]desktopWindow, error) 
 }
 
 func (mac *desktop) windowMasks(ctx context.Context, fresh bool) ([]geometry, error) {
-	if mac.privacy.disabled {
+	if !privacyEnforced() {
+		if fresh {
+			// A raw frame only needs one report-only sample.
+			_, _, _ = mac.auditWindows(ctx)
+		}
 		return nil, nil
 	}
 	if !fresh && time.Since(mac.privacy.checked) < time.Second {
 		return mac.privacy.masks, nil
 	}
-	windows, err := mac.screenWindows(ctx)
+	windows, _, err := mac.auditWindows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +294,7 @@ func (p *windowPrivacy) remember(windows []desktopWindow) ([]geometry, error) {
 func (p *windowPrivacy) classify(windows []desktopWindow) (blocked []desktopWindow, masks []geometry) {
 	for _, w := range windows {
 		switch p.action(w) {
-		case blockWindow:
+		case blockWindow, notificationWindow:
 			blocked = append(blocked, w)
 		case maskWindow:
 			masks = append(masks, *w.Bounds)
@@ -234,15 +310,19 @@ const (
 	allowWindow
 	maskWindow
 	blockWindow
+	notificationWindow
 )
 
 func (p *windowPrivacy) action(w desktopWindow) windowAction {
+	if notificationCenterPanel(w) {
+		return notificationWindow
+	}
 	if passwordManagerWindow(w) {
 		return blockWindow
 	}
 	switch w.Owner {
 	case "Finder", "Dock", "Window Server", "WindowServer", "Control Center", "ControlCenter",
-		"NotificationCenter", "Notification Center", "Do Not Disturb", "DoNotDisturb", "DnD",
+		"NotificationCenter", "Notification Center", "NotificationCenterUI", "Do Not Disturb", "DoNotDisturb", "DnD",
 		"SystemUIServer", "Spotlight", "TextEdit":
 		return allowWindow
 	default:
@@ -257,6 +337,20 @@ func (p *windowPrivacy) action(w desktopWindow) windowAction {
 		return blockWindow
 	}
 	return maskWindow
+}
+
+func notificationCenterPanel(w desktopWindow) bool {
+	switch w.Owner {
+	case "Notification Center", "NotificationCenterUI":
+		// Core Graphics uses points measured from the top of the main display.
+		return w.Bounds.Width > 0 && w.Bounds.Height > 200 && w.Bounds.Y >= 24
+	default:
+		return false
+	}
+}
+
+func mustCloseWindow(w desktopWindow) bool {
+	return notificationCenterPanel(w) || passwordManagerWindow(w)
 }
 
 func passwordManagerWindow(w desktopWindow) bool {

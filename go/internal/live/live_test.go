@@ -125,6 +125,7 @@ func TestLegacyMacTools(t *testing.T) {
 }
 
 func TestRetinaClick(t *testing.T) {
+	t.Setenv(noPrivacyMaskEnv, "1")
 	// The helper capped a 3024x1964 capture at 2560px before returning it.
 	var frame bytes.Buffer
 	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 2560, 1663)), nil); err != nil {
@@ -132,6 +133,9 @@ func TestRetinaClick(t *testing.T) {
 	}
 	backend := &fakeMac{jpeg: frame.Bytes(), legacy: true, screenClick: true}
 	mac, err := newDesktop(t.Context(), backend, func(_ context.Context, script string) ([]byte, error) {
+		if strings.HasSuffix(script, onScreenWindows) {
+			return []byte(finderWindows), nil
+		}
 		if script != displaySize {
 			t.Fatalf("unexpected query: %s", script)
 		}
@@ -140,7 +144,6 @@ func TestRetinaClick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mac.privacy.disabled = true
 	data, screen, err := mac.capture(t.Context())
 	if err != nil {
 		t.Fatal(err)

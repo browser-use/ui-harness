@@ -16,7 +16,7 @@ type controls struct {
 }
 
 func run(ctx context.Context, mac *desktop, opts options, stderr io.Writer) error {
-	if mac.privacy.disabled {
+	if !privacyEnforced() {
 		_, _ = fmt.Fprintln(stderr, "privacy mask DISABLED — streaming raw screen")
 	}
 	if _, err := mac.prepareWindows(ctx); err != nil {

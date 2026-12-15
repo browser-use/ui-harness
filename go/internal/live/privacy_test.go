@@ -18,22 +18,25 @@ import (
 
 const finderWindow = `{"owner":"Finder","pid":12,"layer":0,"bounds":{"width_points":100,"height_points":100}}`
 const finderWindows = `[` + finderWindow + `]`
+const notificationPanel = `{"owner":"Notification Center","layer":25,"bounds":{"x_points":900,"y_points":40,"width_points":300,"height_points":400}}`
 
-func TestPrivacyCheckFlags(t *testing.T) {
-	t.Setenv(noPrivacyMaskEnv, "1")
+func TestPreflightFlags(t *testing.T) {
 	t.Setenv(livewire.TokenEnv, "")
 	t.Setenv(livewire.URLenv, "")
 	t.Setenv(proxyTokenFileEnv, "missing-proxy-token")
 	t.Setenv("UIH_LIVE_BROWSER", `["/path/to/Google Chrome"]`)
 	t.Setenv("UIH_LIVE_BROWSER_PID", "42")
-	opts, path, err := parse([]string{"--privacy-check"})
-	if err != nil || path != "" || !opts.privacyCheck || opts.noPrivacyMask || opts.chromePID != 42 {
-		t.Fatalf("privacy-check flags: report mode %v, raw mode %v, Chrome PID %d, timeline %q, error %v",
-			opts.privacyCheck, opts.noPrivacyMask, opts.chromePID, path, err)
+	for _, flag := range []string{"--privacy-check", "--preflight-only"} {
+		opts, path, err := parse([]string{flag})
+		if err != nil || path != "" || opts.privacyCheck != (flag == "--privacy-check") ||
+			opts.preflightOnly != (flag == "--preflight-only") || opts.chromePID != 42 {
+			t.Fatalf("%s: options %+v, timeline %q, error %v", flag, opts, path, err)
+		}
 	}
 }
 
 func TestPrivacyMaskOptOut(t *testing.T) {
+	t.Setenv("NO_PRIVACY_MASK", "")
 	t.Setenv(livewire.TokenEnv, "test")
 	t.Setenv(proxyTokenFileEnv, "")
 	t.Setenv("UIH_LIVE_BROWSER", "")
@@ -57,29 +60,44 @@ func TestPrivacyMaskOptOut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			windows := `[{"owner":"Unknown App","layer":5,"bounds":{"width_points":100,"height_points":100}}]`
+			overlay := `{"owner":"Unknown Overlay","layer":5,"bounds":{"width_points":100,"height_points":100}}`
+			windows := "[" + overlay + "]"
+			audits := 0
 			mac := &desktop{backend: &fakeMac{jpeg: screenshot.Bytes()}, privacy: opts.windowPrivacy(""),
-				runJXA: func(context.Context, string) ([]byte, error) {
-					if tc.raw {
-						t.Fatal("raw capture queried the window list")
+				runJXA: func(_ context.Context, script string) ([]byte, error) {
+					if !strings.HasSuffix(script, onScreenWindows) {
+						t.Fatalf("unexpected AppKit query: %s", script)
 					}
+					audits++
 					return []byte(windows), nil
 				}}
 			data, _, err := mac.capture(t.Context())
 			if err != nil || bytes.Equal(data, screenshot.Bytes()) != tc.raw {
 				t.Fatalf("overlay capture: original JPEG %v, error %v", bytes.Equal(data, screenshot.Bytes()), err)
 			}
-			windows = strings.Replace(windows, `"layer":5`, `"layer":0`, 1)
 			report, err := mac.prepareWindows(t.Context())
+			if err != nil || report.WouldAbort || report.WouldMask == tc.raw || len(report.Flagged) != 1 {
+				t.Fatalf("overlay preflight: %+v, %v", report, err)
+			}
+			windows = `[` + notificationPanel + `,` + overlay + `,
+				{"owner":"Unknown App","pid":99,"layer":0,"bounds":{"width_points":100,"height_points":100}}]`
+			report, err = mac.prepareWindows(t.Context())
 			if tc.raw {
-				if err != nil || report.Verdict != "WOULD STREAM" {
+				if err != nil || report.WouldAbort || report.WouldMask || report.Verdict != "WOULD STREAM" ||
+					len(report.Flagged) != 3 || report.Flagged[0].Owner != "Notification Center" ||
+					report.Flagged[1].Owner != "Unknown Overlay" || report.Flagged[2].Owner != "Unknown App" {
 					t.Fatalf("raw preflight: %+v, %v", report, err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), "Unknown App") || report.Verdict != "WOULD REFUSE" {
+			} else if err == nil || !strings.Contains(err.Error(), "Unknown App") || !report.WouldAbort ||
+				report.WouldMask || report.Verdict != "WOULD REFUSE" {
 				t.Fatalf("default preflight: %+v, %v", report, err)
 			}
 			mac.privacy.checked = time.Time{}
+			before := audits
 			data, _, err = mac.capture(t.Context())
+			if audits == before {
+				t.Fatal("capture did not audit the window list")
+			}
 			if tc.raw {
 				if err != nil || !bytes.Equal(data, screenshot.Bytes()) {
 					t.Fatalf("raw capture with an unknown app: got %d bytes, error %v", len(data), err)
@@ -91,7 +109,39 @@ func TestPrivacyMaskOptOut(t *testing.T) {
 	}
 }
 
+func TestNotificationCenterAudit(t *testing.T) {
+	t.Setenv(noPrivacyMaskEnv, "")
+	t.Setenv("NO_PRIVACY_MASK", "")
+	const systemUI = `{"owner":"Notification Center","layer":25,"bounds":{"width_points":30,"height_points":24}},
+		{"owner":"NotificationCenterUI","layer":25,"bounds":{"width_points":1920,"height_points":1080}},
+		{"owner":"Control Center","layer":25,"bounds":{"y_points":40,"width_points":300,"height_points":400}},
+		{"owner":"Do Not Disturb","layer":25,"bounds":{"width_points":20,"height_points":24}}`
+	for _, owner := range []string{"Notification Center", "NotificationCenterUI"} {
+		t.Run(owner, func(t *testing.T) {
+			windows := "[" + systemUI + "]"
+			mac := &desktop{runJXA: func(_ context.Context, script string) ([]byte, error) {
+				if !strings.HasSuffix(script, onScreenWindows) {
+					t.Fatalf("unexpected AppKit query: %s", script)
+				}
+				return []byte(windows), nil
+			}}
+			report, err := mac.prepareWindows(t.Context())
+			if err != nil || report.WouldAbort || report.WouldMask || len(report.Flagged) != 0 {
+				t.Fatalf("system UI flagged: %+v, %v", report, err)
+			}
+			windows = "[" + systemUI + "," + strings.Replace(notificationPanel, "Notification Center", owner, 1) + "]"
+			report, err = mac.prepareWindows(t.Context())
+			want := flaggedWindow{Owner: owner, Layer: 25, Bounds: geometry{X: 900, Y: 40, Width: 300, Height: 400},
+				Reason: "Notification Center visible"}
+			if err == nil || !report.WouldAbort || report.WouldMask || len(report.Flagged) != 1 || report.Flagged[0] != want {
+				t.Fatalf("Notification Center panel: %+v, %v", report, err)
+			}
+		})
+	}
+}
+
 func TestRawCaptureWhenNotificationCenterAppears(t *testing.T) {
+	t.Setenv(noPrivacyMaskEnv, "1")
 	var screenshot bytes.Buffer
 	if err := jpeg.Encode(&screenshot, image.NewGray(image.Rect(0, 0, 640, 400)), nil); err != nil {
 		t.Fatal(err)
@@ -99,19 +149,18 @@ func TestRawCaptureWhenNotificationCenterAppears(t *testing.T) {
 	windows := finderWindows
 	mac := &desktop{
 		backend: &fakeMac{jpeg: screenshot.Bytes(), legacy: true},
-		privacy: windowPrivacy{disabled: true},
 		runJXA: func(_ context.Context, script string) ([]byte, error) {
 			if script == displaySize {
 				// A legacy helper can still deliver frames if the display metadata query fails.
 				return nil, fmt.Errorf("display metadata unavailable")
 			}
-			t.Errorf("raw capture queried window owners: %s", windows)
 			return []byte(windows), nil
 		},
 	}
 	for _, visible := range []string{
 		finderWindows,
-		`[` + finderWindow + `,{"owner":"NotificationCenter","layer":25,"bounds":{"width_points":100,"height_points":100}}]`,
+		"[" + finderWindow + "," + notificationPanel + "]",
+		"unavailable",
 	} {
 		windows = visible
 		frame, _, err := mac.capture(t.Context())

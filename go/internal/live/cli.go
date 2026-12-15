@@ -23,7 +23,6 @@ import (
 )
 
 const proxyTokenFileEnv = "UIH_PROXY_TOKEN_FILE"
-const noPrivacyMaskEnv = "UIH_NO_PRIVACY_MASK"
 
 func CLI(args []string, computerCommand string) int {
 	opts, path, err := parse(args)
@@ -36,14 +35,14 @@ func CLI(args []string, computerCommand string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if opts.privacyCheck {
+	if opts.privacyCheck || opts.preflightOnly {
 		mac := &desktop{privacy: opts.windowPrivacy(computerCommand), runJXA: osascript}
 		report, err := mac.prepareWindows(ctx)
 		if writeErr := json.NewEncoder(os.Stdout).Encode(report); writeErr != nil {
 			fmt.Fprintln(os.Stderr, writeErr)
 			return 1
 		}
-		if err != nil {
+		if err != nil && !opts.preflightOnly {
 			return 1
 		}
 		return 0
@@ -85,6 +84,7 @@ func parse(args []string) (options, string, error) {
 	relay := flags.String("relay-url", os.Getenv(livewire.URLenv), "relay base URL")
 	initial := flags.String("speak", "", "synthesize and stream an initial request")
 	flags.BoolVar(&opts.privacyCheck, "privacy-check", false, "run the desktop privacy preflight and print its JSON report")
+	flags.BoolVar(&opts.preflightOnly, "preflight-only", false, "print the desktop privacy preflight verdict without starting a session")
 	flags.BoolVar(&opts.mic, "mic", false, "stream the default microphone")
 	flags.BoolVar(&opts.voice, "voice", false, "play spoken model replies")
 	frameStream := flags.Bool("frame-stream", false, "write the shared JPEG frames to stdout (requires --timeline)")
@@ -110,11 +110,10 @@ func parse(args []string) (options, string, error) {
 	if flags.NArg() != 0 || (opts.text != "" && *initial != "") {
 		return opts, "", errors.New("use --speak or --text for the initial request")
 	}
-	if opts.privacyCheck {
+	if opts.privacyCheck || opts.preflightOnly {
 		err := opts.parseBrowser()
 		return opts, "", err
 	}
-	opts.noPrivacyMask = os.Getenv(noPrivacyMaskEnv) == "1"
 	if *frameStream {
 		if *path == "" {
 			return opts, "", errors.New("--frame-stream requires --timeline")
@@ -239,5 +238,5 @@ func (opts options) windowPrivacy(computerCommand string) windowPrivacy {
 			computerCommand = filepath.Join(computerCommand, "Contents", "MacOS", "ui-harness-mac-tools")
 		}
 	}
-	return windowPrivacy{chromePID: opts.chromePID, helperPath: computerCommand, disabled: opts.noPrivacyMask}
+	return windowPrivacy{chromePID: opts.chromePID, helperPath: computerCommand}
 }
