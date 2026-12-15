@@ -16,6 +16,31 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
+func TestTerraEffortOverride(t *testing.T) {
+	t.Setenv("UIH_TERRA_EFFORT", "")
+	if api := newTerraAPI(Config{}, clientFeatures{}); api.effort != "low" {
+		t.Fatalf("default effort = %q, want low", api.effort)
+	}
+	if api := newTerraAPI(Config{ReasoningEffort: "medium"}, clientFeatures{}); api.effort != "medium" {
+		t.Fatalf("config effort = %q, want medium", api.effort)
+	}
+	t.Setenv("UIH_TERRA_EFFORT", "minimal")
+	if api := newTerraAPI(Config{ReasoningEffort: "medium"}, clientFeatures{}); api.effort != "minimal" {
+		t.Fatalf("env override effort = %q, want minimal", api.effort)
+	}
+}
+
+func TestTerraImageDetail(t *testing.T) {
+	for _, tc := range []struct{ env, want string }{
+		{"", ""}, {"low", "low"}, {"high", "high"}, {"auto", "auto"}, {"bogus", ""},
+	} {
+		t.Setenv("UIH_TERRA_IMAGE_DETAIL", tc.env)
+		if got := terraImageDetail(); got != tc.want {
+			t.Fatalf("detail for %q = %q, want %q", tc.env, got, tc.want)
+		}
+	}
+}
+
 func TestTerraRequestModel(t *testing.T) {
 	for _, tc := range []struct{ name, override, want string }{
 		{"override", "public-computer-use-id", "public-computer-use-id"},

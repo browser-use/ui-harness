@@ -79,6 +79,9 @@ func newTerraAPI(config Config, features clientFeatures) terraAPI {
 	if effort == "" {
 		effort = "low"
 	}
+	if v := os.Getenv("UIH_TERRA_EFFORT"); v != "" {
+		effort = v // override the per-step reasoning effort (e.g. "minimal") for low-latency demos
+	}
 	features.voice = false
 	tools := make([]object, 0)
 	for _, d := range declarations("", features) {
@@ -97,6 +100,22 @@ func newTerraAPI(config Config, features clientFeatures) terraAPI {
 		},
 		endpoint: base + "/responses", key: config.modelKey, model: model,
 		instructions: desktopInstructions(features), effort: effort, tools: tools,
+	}
+}
+
+// terraImageDetail returns the screenshot detail for Terra's input images.
+// UIH_TERRA_IMAGE_DETAIL may set "low", "high" or "auto"; empty/invalid leaves
+// the field off (the model's default). "low" cuts vision tokens per step.
+func terraImageDetail() string {
+	switch os.Getenv("UIH_TERRA_IMAGE_DETAIL") {
+	case "low":
+		return "low"
+	case "high":
+		return "high"
+	case "auto":
+		return "auto"
+	default:
+		return ""
 	}
 }
 
@@ -263,7 +282,11 @@ func (in *terraInput) next() []object {
 	default:
 		return nil
 	}
-	content = append(content, object{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(in.frame)})
+	image := object{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(in.frame)}
+	if detail := terraImageDetail(); detail != "" {
+		image["detail"] = detail // "low" cuts vision tokens per step for low-latency demos
+	}
+	content = append(content, image)
 	return append(input, object{"role": "user", "content": content})
 }
 
