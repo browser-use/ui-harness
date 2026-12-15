@@ -415,9 +415,13 @@ func TestOpenAIRealtimeInterruptDiscardsObsoleteCall(t *testing.T) {
 	}
 	s := newRealtimeTestSession(t, true, realtimeTaskLimit, run)
 
-	// The user changes their mind while a response is still being generated,
-	// so no function call is queued yet when the interrupt arrives.
+	// A response is generating (and emitting audio) when the user changes their
+	// mind. Reading the audio back proves the bridge has processed
+	// response.created (so active is true) before the interrupt arrives, which
+	// is what makes the obsolete call superseded rather than queued.
 	s.write(s.model, object{"type": "response.created"})
+	s.write(s.model, object{"type": "response.output_audio.delta", "delta": []byte{7, 0}})
+	s.macOutput("model_audio")
 	s.write(s.mac, livewire.Message{Type: "text", Text: "Never mind."})
 	s.modelInput(`"text":"Never mind."`)
 

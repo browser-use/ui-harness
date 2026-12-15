@@ -521,13 +521,12 @@ func bridgeOpenAIRealtime(ctx context.Context, mac, model *websocket.Conn, event
 				superseded = false
 			}
 		case result := <-task.done:
-			// Speak the task outcome only when the user is not interrupting.
-			// If they are speaking, their turn drives the single reply once the
-			// text arrives or Realtime commits the audio, so the completed task
-			// does not produce a second, stale reply.
-			if !errors.Is(task.ctx.Err(), context.Canceled) && !mic && !serverSpeech {
-				createResponse = true
-			}
+			// Speak the task outcome unless the user interrupted (cancelled)
+			// the task, in which case their own turn drives the single reply
+			// once the text arrives or Realtime commits the audio. A completion
+			// or timeout that was not cancelled always surfaces its reply, so a
+			// false-started utterance that never commits cannot strand it.
+			createResponse = createResponse || !errors.Is(task.ctx.Err(), context.Canceled)
 			task.cancel()
 			if len(task.waiting) > 0 {
 				ids := make([]string, 0, len(task.waiting))
