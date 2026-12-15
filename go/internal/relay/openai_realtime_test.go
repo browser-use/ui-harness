@@ -409,6 +409,7 @@ func TestOpenAIRealtimeDelegationTimeout(t *testing.T) {
 }
 
 func TestRealtimeTaskDeadline(t *testing.T) {
+	t.Setenv("UIH_REALTIME_TASK_LIMIT", "") // hermetic: ignore the caller's value
 	if got := realtimeTaskDeadline(); got != realtimeTaskLimit {
 		t.Fatalf("default deadline = %v, want %v", got, realtimeTaskLimit)
 	}
@@ -416,9 +417,39 @@ func TestRealtimeTaskDeadline(t *testing.T) {
 	if got := realtimeTaskDeadline(); got != 240*time.Second {
 		t.Fatalf("override deadline = %v, want 240s", got)
 	}
-	t.Setenv("UIH_REALTIME_TASK_LIMIT", "nope")
-	if got := realtimeTaskDeadline(); got != realtimeTaskLimit {
-		t.Fatalf("invalid override = %v, want default %v", got, realtimeTaskLimit)
+	for _, bad := range []string{"nope", "0", "-5", "1.5"} {
+		t.Setenv("UIH_REALTIME_TASK_LIMIT", bad)
+		if got := realtimeTaskDeadline(); got != realtimeTaskLimit {
+			t.Fatalf("override %q = %v, want default %v", bad, got, realtimeTaskLimit)
+		}
+	}
+}
+
+func TestOpenAIRealtimeNarratesThenDelegates(t *testing.T) {
+	started := make(chan struct{}, 1)
+	run := func(context.Context, *terraInput, <-chan livewire.Message, func(livewire.Message) error) (string, error) {
+		started <- struct{}{}
+		return "Done.", nil
+	}
+	s := newRealtimeTestSession(t, true, realtimeTaskLimit, run)
+	s.write(s.mac, livewire.Message{Type: "frame", Data: []byte("desk")})
+
+	// A single response narrates (audio) and then issues the function call.
+	// The narration must reach the Mac and the call must still be dispatched.
+	s.write(s.model, object{"type": "response.created"})
+	s.write(s.model, object{"type": "response.output_audio.delta", "delta": []byte{9, 0}})
+	if msg := s.macOutput("model_audio"); !bytes.Equal(msg.Data, []byte{9, 0}) {
+		t.Fatalf("narration audio not forwarded: %+v", msg)
+	}
+	s.write(s.model, object{"type": "response.done", "response": object{
+		"status": "completed", "output": []object{{"type": "function_call", "call_id": "voice-call",
+			"name": runComputerTask, "arguments": `{"task":"Open Notes"}`}},
+	}})
+	s.macOutput("model_turn_complete")
+	select {
+	case <-started:
+	case <-s.ctx.Done():
+		t.Fatal("function call was lost when the response also narrated")
 	}
 }
 
