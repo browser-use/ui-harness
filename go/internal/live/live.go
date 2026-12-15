@@ -84,6 +84,7 @@ type session struct {
 	refreshed   chan struct{}
 	pending     sync.Mutex
 	calls       map[string]context.CancelFunc
+	recordFront bool // record the working app after each action, for the keep-front worker
 }
 
 func runSession(ctx context.Context, mac *desktop, opts options, control *controls, replies io.Writer) error {
@@ -113,6 +114,7 @@ func runSession(ctx context.Context, mac *desktop, opts options, control *contro
 		frameStream: opts.frameStream,
 		timeline:    &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), tokens: []string{opts.token, opts.proxyToken}},
 		replies:     replies,
+		recordFront: keepFrontInterval() > 0,
 	}
 	if opts.voice {
 		s.voice = &voiceOutput{mac: mac}
@@ -377,6 +379,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 			out.Error = redact(err.Error(), s.timeline.tokens...)
 		}
 		latency := completion.Sub(start).Milliseconds()
+		s.noteWorkingApp(task.ctx, call.Name, out.OK, err)
 		event := timelineEvent{
 			Event: "tool_call", Tool: toolName(call.Name), LatencyMS: &latency, OK: &out.OK,
 			Error: out.Error, Position: out.Position,
@@ -462,17 +465,47 @@ func (s *session) keepFront(ctx context.Context) error {
 
 func (s *session) keepFrontTick(ctx context.Context, ignore map[int32]bool) {
 	target := s.mac.lastFront.Load()
-	if target <= 0 {
-		return
+	if target <= 0 || ignore[target] {
+		return // nothing recorded yet, or the working app is one we never raise
 	}
 	front, err := s.mac.frontmost(ctx)
 	if err != nil || front == target || ignore[front] {
 		return
 	}
+	// Re-read the target: an action may have moved to a new app while we read
+	// the frontmost, so don't raise an app the agent has already left.
+	if s.mac.lastFront.Load() != target {
+		return
+	}
 	// Bring the working window back in front. The helper's focus verb respects
-	// live user control and no-ops if the user has taken over, so a best-effort
+	// live user control and recent user input, and no-ops then, so a best-effort
 	// call is safe; ignore its error (a stale helper simply has no focus verb).
 	_, _ = callMac(ctx, s.mac, "focus", map[string]any{"pid": target})
+}
+
+// noteWorkingApp records the app a just-completed action left in front as the
+// working app, so keep-front raises the right window. Only for keep-front
+// sessions, only after a successful focus-changing action, and it reads the
+// frontmost app AFTER the action so it covers every path (click, type, key,
+// scroll, app/browser open), not just the ones that call target().
+func (s *session) noteWorkingApp(ctx context.Context, name string, ok bool, execErr error) {
+	if !s.recordFront || execErr != nil || !ok || !focusChangingAction(name) {
+		return
+	}
+	if pid, err := s.mac.frontmost(ctx); err == nil && pid > 0 {
+		s.mac.lastFront.Store(pid)
+	}
+}
+
+// focusChangingAction reports whether a tool action can change which app is in
+// front, so keep-front re-records the working app only after those.
+func focusChangingAction(name string) bool {
+	switch name {
+	case "click", "type_text", "press_keys", "scroll", "open_app", "open_in_browser":
+		return true
+	default:
+		return false
+	}
 }
 
 // keepFrontInterval reads UIH_KEEP_FRONT (seconds). Unset, non-numeric or

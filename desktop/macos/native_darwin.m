@@ -159,6 +159,12 @@ char *cu_inspect(int pid, int depth, int limit) {
     }
 }
 
+double cu_seconds_since_input(void) {
+    // Combined over all input types; includes our own synthetic input, which
+    // only makes keep-front more conservative right after an agent action.
+    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
+}
+
 int cu_focus(int pid, bool allowAccessory) {
     @autoreleasepool {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];

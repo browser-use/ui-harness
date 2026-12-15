@@ -517,10 +517,72 @@ func TestKeepFront(t *testing.T) {
 	if n := len(focusCalls()); n != 0 {
 		t.Fatalf("focus called when the frontmost app is ignored: %d", n)
 	}
+	// The working app itself is in the ignore set: never raise it.
+	s.keepFrontTick(ctx, map[int32]bool{456: true})
+	if n := len(focusCalls()); n != 0 {
+		t.Fatalf("focus called when the target app is ignored: %d", n)
+	}
 	// A different, non-ignored app is in front: raise the working app.
 	s.keepFrontTick(ctx, none)
 	calls := focusCalls()
 	if len(calls) != 1 || !strings.Contains(calls[0], `"pid":456`) {
 		t.Fatalf("want one focus for pid 456, got %v", calls)
+	}
+}
+
+func TestFocusChangingAction(t *testing.T) {
+	for _, name := range []string{"click", "type_text", "press_keys", "scroll", "open_app", "open_in_browser"} {
+		if !focusChangingAction(name) {
+			t.Errorf("%s should be a focus-changing action", name)
+		}
+	}
+	for _, name := range []string{"done", "wait", "save_file", "draw_highlight", "screenshot"} {
+		if focusChangingAction(name) {
+			t.Errorf("%s should not be a focus-changing action", name)
+		}
+	}
+}
+
+func TestNoteWorkingApp(t *testing.T) {
+	newMac := func() *desktop {
+		mac, err := newDesktop(t.Context(), &fakeMac{}, func(context.Context, string) ([]byte, error) {
+			return nil, fmt.Errorf("no AppKit in test")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mac // non-legacy fake: frontmost via screen_target returns pid 123
+	}
+	ctx := t.Context()
+
+	// recordFront on + a successful focus-changing action: records the frontmost app.
+	mac := newMac()
+	on := &session{mac: mac, recordFront: true}
+	on.noteWorkingApp(ctx, "type_text", true, nil)
+	if got := mac.lastFront.Load(); got != 123 {
+		t.Fatalf("focus action not recorded: lastFront=%d, want 123", got)
+	}
+
+	// Each case below must leave lastFront untouched (0).
+	cases := []struct {
+		name    string
+		ok      bool
+		execErr error
+		record  bool
+		why     string
+	}{
+		{"type_text", true, nil, false, "recordFront off"},
+		{"done", true, nil, true, "not a focus-changing action"},
+		{"wait", true, nil, true, "not a focus-changing action"},
+		{"type_text", false, nil, true, "action did not succeed"},
+		{"type_text", true, fmt.Errorf("boom"), true, "action errored"},
+	}
+	for _, c := range cases {
+		m := newMac()
+		s := &session{mac: m, recordFront: c.record}
+		s.noteWorkingApp(ctx, c.name, c.ok, c.execErr)
+		if got := m.lastFront.Load(); got != 0 {
+			t.Errorf("%s: recorded lastFront=%d, want 0 (%s)", c.name, got, c.why)
+		}
 	}
 }

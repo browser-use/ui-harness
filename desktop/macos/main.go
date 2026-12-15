@@ -156,6 +156,11 @@ type launchInput struct {
 	App      string `json:"app,omitempty"`
 }
 
+// keepFrontInputIdleSeconds is how long after the last physical keyboard or
+// mouse event the focus verb refuses to raise a window, so keep-front never
+// pulls focus while the user is actively typing or clicking elsewhere.
+const keepFrontInputIdleSeconds = 3.0
+
 type focusInput struct {
 	PID int32 `json:"pid" jsonschema:"Process ID of the running app whose window to bring to the front"`
 }
@@ -376,7 +381,10 @@ func (d *desktop) register(s *mcp.Server) {
 			return status{}, err
 		}
 		if !cuLiveAllowsInput() {
-			return status{true}, nil // the user has control; leave focus alone
+			return status{true}, nil // the user took over control; leave focus alone
+		}
+		if float64(C.cu_seconds_since_input()) < keepFrontInputIdleSeconds {
+			return status{true}, nil // recent keyboard/mouse input; don't fight the user
 		}
 		if C.cu_focus(C.int(in.PID), C.bool(false)) == 0 {
 			return status{}, fmt.Errorf("could not focus process %d", in.PID)

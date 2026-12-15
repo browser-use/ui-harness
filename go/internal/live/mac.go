@@ -203,23 +203,15 @@ func structured(result *mcp.CallToolResult, dst any) error {
 
 type point struct{ x, y float64 }
 
-// target resolves the app a tool action should go to and records it as the
-// most recent working app, so keep-front knows which window to raise.
-func (mac *desktop) target(ctx context.Context, at *point) (int32, error) {
-	pid, err := mac.resolveTarget(ctx, at)
-	if err == nil && pid > 0 {
-		mac.lastFront.Store(pid)
-	}
-	return pid, err
-}
-
-// frontmost reads the current frontmost app PID without recording it, so a
-// keep-front poll does not overwrite the last action target.
+// frontmost reads the current frontmost app PID. keep-front records it after
+// each action (the app the action left in front = the working app) and reads
+// it on each poll to see what is in front now.
 func (mac *desktop) frontmost(ctx context.Context) (int32, error) {
-	return mac.resolveTarget(ctx, nil)
+	return mac.target(ctx, nil)
 }
 
-func (mac *desktop) resolveTarget(ctx context.Context, at *point) (int32, error) {
+// target resolves the app a tool action should go to.
+func (mac *desktop) target(ctx context.Context, at *point) (int32, error) {
 	if !mac.screenTarget {
 		if at != nil {
 			pid, err := mac.windowAt(ctx, at.x, at.y)

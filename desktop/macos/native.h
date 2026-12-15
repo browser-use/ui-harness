@@ -48,3 +48,8 @@ bool cu_live_playing(void);
 void cu_live_finish(void);
 void cu_live_highlight(double x, double y, double w, double h, const char *label);
 bool cuLiveAllowsInput(void);
+// cu_seconds_since_input returns seconds since the last physical keyboard or
+// mouse event (HID system state). keep-front uses it to pause while the user
+// is actively typing or moving the mouse, which cuLiveAllowsInput misses for
+// keyboard-only activity.
+double cu_seconds_since_input(void);
