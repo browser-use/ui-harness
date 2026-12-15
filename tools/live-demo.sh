@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-    printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] [--text "<task instruction>"] <output-directory>\n       [NO_PRIVACY_MASK=1] PRIVACY_CHECK=1 %s\n\nWith --text, runs a generic computer-use task (no TextEdit/Desktop setup); without it, runs the built-in fish-website demo.\n' "$0" "$0"
+    printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] [--text "<task>"] [--speak "<spoken task>"] <output-directory>\n       [NO_PRIVACY_MASK=1] PRIVACY_CHECK=1 %s\n\nWith --text, runs a generic computer-use task (no TextEdit/Desktop setup); without it, runs the built-in fish-website demo.\n' "$0" "$0"
 }
 
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
@@ -15,6 +15,7 @@ fi
 
 limit=300
 task_text=
+speak_text=
 while [ "$#" -gt 0 ]; do
     case ${1:-} in
         -h|--help) usage; exit 0 ;;
@@ -24,6 +25,9 @@ while [ "$#" -gt 0 ]; do
         --text)
             [ "$#" -ge 2 ] || { usage >&2; exit 2; }
             task_text=$2; shift 2 ;;
+        --speak)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            speak_text=$2; shift 2 ;;
         --) shift; break ;;
         -*) usage >&2; exit 2 ;;
         *) break ;;
@@ -221,7 +225,7 @@ trap 'exit 143' TERM
 
 # TextEdit/Desktop setup is only for the built-in fish demo. A generic --text
 # task (e.g. research -> Apple Note) drives its own apps, so skip it.
-if [ -z "$task_text" ]; then
+if [ -z "$task_text" ] && [ -z "$speak_text" ]; then
     quit_textedit
     prefs_backup=$(mktemp -d)
     set_textedit_pref RichText -bool false
@@ -292,7 +296,7 @@ UIH_LIVE_BROWSER=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))
 UIH_LIVE_BROWSER_PID=$chrome_pid
 export UIH_LIVE_BROWSER UIH_LIVE_BROWSER_PID
 
-if [ -z "$task_text" ]; then
+if [ -z "$task_text" ] && [ -z "$speak_text" ]; then
     textedit_started=1
     aqua /usr/bin/open -F -b com.apple.TextEdit
     python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$gui_uid" "$root/ui-harness" live \
@@ -300,8 +304,9 @@ if [ -z "$task_text" ]; then
         --speak-at 12 "Make the background ocean blue and add three fish with names." \
         --timeline "$out/timeline.jsonl" --frame-stream &
 else
+    if [ -n "$speak_text" ]; then set -- --speak "$speak_text"; else set -- --text "$task_text"; fi
     python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$gui_uid" "$root/ui-harness" live \
-        --text "$task_text" \
+        "$@" \
         --timeline "$out/timeline.jsonl" --frame-stream &
 fi
 demo_pid=$!
