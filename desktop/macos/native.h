@@ -31,9 +31,18 @@ int cu_hid_key(int code, uint64_t flags, uint32_t milliseconds);
 char *cu_app_window(int pid, uint32_t windowID, const char *title);
 int cu_scroll_units(int pid, double x, double y, int dx, int dy, int pixels);
 
-void cu_cursor_run(void);
+void cu_cursor_run(bool show);
 void cu_cursor_move(double x, double y);
 void cu_cursor_click(double x, double y);
 void cu_cursor_slide(double x, double y);
 double cu_cursor_progress(double t);
 int cu_drag_glide(int pid, double x, double y, double endX, double endY);
+
+#define CU_EVENT_TAG 0x5549484C495645LL
+
+const char *cu_live_start(bool mic, bool voice);
+bool cu_live_play(const unsigned char *data, int length);
+bool cu_live_playing(void);
+void cu_live_finish(void);
+void cu_live_highlight(double x, double y, double w, double h, const char *label);
+bool cuLiveAllowsInput(void);

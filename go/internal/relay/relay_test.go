@@ -66,6 +66,7 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 		_ = livewire.Write(ctx, conn, object{"serverContent": object{"modelTurn": object{
 			"parts": []object{{"inlineData": object{"mimeType": "audio/pcm;rate=24000", "data": []byte("model sound")}}},
 		}}})
+		_ = livewire.Write(ctx, conn, object{"serverContent": object{"interrupted": true, "turnComplete": true}})
 		_ = livewire.Write(ctx, conn, object{"toolCallCancellation": object{"ids": []string{"model-call"}}})
 		_ = livewire.Write(ctx, conn, object{"error": object{"message": token}})
 	}))
@@ -93,7 +94,11 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 		}
 	}
 
-	header := http.Header{"Authorization": {"Bearer " + token}}
+	header := http.Header{
+		"Authorization":          {"Bearer " + token},
+		livewire.VoiceHeader:     {"1"},
+		livewire.HighlightHeader: {"1"},
+	}
 	if browser {
 		header.Set(livewire.BrowserHeader, "1")
 	}
@@ -137,6 +142,8 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 	if audio := receive("model_audio"); string(audio.Data) != "model sound" {
 		t.Fatal("model audio did not round trip")
 	}
+	receive("model_interrupted")
+	receive("model_turn_complete")
 	if cancellation := receive("tool_cancel"); len(cancellation.IDs) != 1 || cancellation.IDs[0] != "model-call" {
 		t.Fatalf("cancellation: %+v", cancellation)
 	}
@@ -154,6 +161,9 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 				t.Errorf("expected %s in model message %s", want, raw)
 			}
 			if want == `"model":"models/gemini-test"` {
+				if !strings.Contains(string(raw), `"name":"draw_highlight"`) {
+					t.Errorf("highlight tool missing from setup %s", raw)
+				}
 				for _, marker := range []string{`"name":"open_in_browser"`, `"path_or_url"`, "Never click Chrome in the Dock"} {
 					if strings.Contains(string(raw), marker) != browser {
 						t.Errorf("unexpected presence of %q in setup %s", marker, raw)

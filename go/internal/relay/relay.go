@@ -87,6 +87,10 @@ func CLI(args []string) int {
 	return 0
 }
 
+type clientFeatures struct {
+	browser, highlight, voice bool
+}
+
 func Handler(config Config) http.Handler {
 	var active atomic.Bool
 	expected := sha256.Sum256([]byte(config.Token))
@@ -112,7 +116,12 @@ func Handler(config Config) http.Handler {
 		}
 		defer func() { _ = mac.CloseNow() }()
 		livewire.SetLimit(mac)
-		if err := session(r.Context(), mac, config, r.Header.Get(livewire.BrowserHeader) == "1"); err != nil {
+		features := clientFeatures{
+			browser:   r.Header.Get(livewire.BrowserHeader) == "1",
+			highlight: r.Header.Get(livewire.HighlightHeader) == "1",
+			voice:     r.Header.Get(livewire.VoiceHeader) == "1",
+		}
+		if err := session(r.Context(), mac, config, features); err != nil {
 			_ = livewire.Write(r.Context(), mac, livewire.Message{Type: "error", Text: err.Error()})
 		}
 	})
@@ -137,7 +146,7 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
 			_ = json.Unmarshal(call.Args, &args)
 			// Log only declared scalar arguments. Never serialize arbitrary blobs or event bodies.
 			filtered := object{}
-			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary", "path_or_url"} {
+			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary", "path_or_url", "w", "h", "label"} {
 				switch value := args[key].(type) {
 				case string:
 					filtered[key] = l.secrets.Replace(value)
@@ -154,7 +163,7 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
 	}
 }
 
-func session(ctx context.Context, mac *websocket.Conn, config Config, browser bool) error {
+func session(ctx context.Context, mac *websocket.Conn, config Config, features clientFeatures) error {
 	if err := os.MkdirAll(config.LogDir, 0o700); err != nil {
 		return errors.New("cannot create relay log directory")
 	}
@@ -171,7 +180,7 @@ func session(ctx context.Context, mac *websocket.Conn, config Config, browser bo
 	events.event("session_start", 0, nil)
 	defer events.event("session_end", 0, nil)
 
-	model, err := dialGemini(ctx, config, browser)
+	model, err := dialGemini(ctx, config, features)
 	if err != nil {
 		events.event("model_setup_failed", 0, nil)
 		return err
@@ -189,7 +198,7 @@ func session(ctx context.Context, mac *websocket.Conn, config Config, browser bo
 		fromMac <- macToModel(ctx, mac, model, config, events)
 		cancel()
 	}()
-	err = modelToMac(ctx, model, mac, events)
+	err = modelToMac(ctx, model, mac, events, features.voice)
 	cancel()
 	if macErr := <-fromMac; macErr != nil {
 		return macErr
@@ -218,7 +227,7 @@ func macToModel(ctx context.Context, mac, model *websocket.Conn, config Config, 
 	}
 }
 
-func modelToMac(ctx context.Context, model, mac *websocket.Conn, events *eventLog) error {
+func modelToMac(ctx context.Context, model, mac *websocket.Conn, events *eventLog, voice bool) error {
 	for {
 		var event geminiEvent
 		if err := wsjson.Read(ctx, model, &event); err != nil {
@@ -237,6 +246,11 @@ func modelToMac(ctx context.Context, model, mac *websocket.Conn, events *eventLo
 		}
 		if event.ServerContent.Interrupted {
 			events.event("model_interrupted", 0, nil)
+			if voice {
+				if err := livewire.Write(ctx, mac, livewire.Message{Type: "model_interrupted"}); err != nil {
+					return err
+				}
+			}
 		}
 		if calls := event.ToolCall.FunctionCalls; len(calls) != 0 {
 			size := 0
@@ -260,6 +274,11 @@ func modelToMac(ctx context.Context, model, mac *websocket.Conn, events *eventLo
 				if err := livewire.Write(ctx, mac, livewire.Message{Type: "model_audio", Data: part.InlineData.Data}); err != nil {
 					return err
 				}
+			}
+		}
+		if voice && event.ServerContent.TurnComplete {
+			if err := livewire.Write(ctx, mac, livewire.Message{Type: "model_turn_complete"}); err != nil {
+				return err
 			}
 		}
 	}

@@ -105,10 +105,10 @@ func target(ctx context.Context, mac backend, args map[string]any) (int32, error
 
 func execute(ctx context.Context, mac backend, screen geometry, browser []string, call livewire.Call) (livewire.Output, error) {
 	var args struct {
-		Name, Text, Keys, Summary string
-		PathOrURL                 string `json:"path_or_url"`
-		X, Y, DX, DY              *int
-		Seconds                   *float64
+		Name, Text, Keys, Summary, Label string
+		PathOrURL                        string `json:"path_or_url"`
+		X, Y, DX, DY, W, H               *int
+		Seconds                          *float64
 	}
 	if err := json.Unmarshal(call.Args, &args); err != nil {
 		return livewire.Output{}, errors.New("invalid tool arguments")
@@ -132,13 +132,24 @@ func execute(ctx context.Context, mac backend, screen geometry, browser []string
 		} else {
 			native, mapped["key"] = "press_key", args.Keys
 		}
-	case "click", "scroll":
+	case "click", "scroll", "draw_highlight":
 		if args.X == nil || args.Y == nil || *args.X < 0 || *args.Y < 0 ||
 			*args.X >= screen.pixelsX || *args.Y >= screen.pixelsY {
 			return livewire.Output{}, errors.New("coordinates must be within the latest frame")
 		}
 		mapped["x"] = screen.X + float64(*args.X)*screen.Width/float64(screen.pixelsX)
 		mapped["y"] = screen.Y + float64(*args.Y)*screen.Height/float64(screen.pixelsY)
+		if call.Name == "draw_highlight" {
+			if args.W == nil || args.H == nil || *args.W <= 0 || *args.H <= 0 ||
+				*args.W > screen.pixelsX-*args.X || *args.H > screen.pixelsY-*args.Y || len(args.Label) > 120 {
+				return livewire.Output{}, errors.New("highlight must fit within the latest frame and its label must be at most 120 bytes")
+			}
+			mapped["w"] = float64(*args.W) * screen.Width / float64(screen.pixelsX)
+			mapped["h"] = float64(*args.H) * screen.Height / float64(screen.pixelsY)
+			mapped["label"] = args.Label
+			native = "live_highlight"
+			break
+		}
 		pid, err := target(ctx, mac, mapped)
 		if err != nil {
 			return livewire.Output{}, err

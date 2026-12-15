@@ -51,6 +51,8 @@ func parse(args []string) (options, string, error) {
 	flags := flag.NewFlagSet("ui-harness live", flag.ContinueOnError)
 	relay := flags.String("relay-url", os.Getenv(livewire.URLenv), "relay base URL")
 	initial := flags.String("speak", "", "synthesize and stream an initial request")
+	flags.BoolVar(&opts.mic, "mic", false, "stream the default microphone")
+	flags.BoolVar(&opts.voice, "voice", false, "play spoken model replies")
 	flags.StringVar(&opts.text, "text", "", "send a typed initial request")
 	flags.Float64Var(&opts.fps, "fps", 1, "screen frames per second, at most 1")
 	path := flags.String("timeline", "", "write JSONL timeline to this file (default stdout)")
@@ -77,8 +79,8 @@ func parse(args []string) (options, string, error) {
 		opts.speech = append([]utterance{{text: *initial}}, opts.speech...)
 	}
 	sort.SliceStable(opts.speech, func(i, j int) bool { return opts.speech[i].at < opts.speech[j].at })
-	if opts.text == "" && len(opts.speech) == 0 {
-		return opts, "", errors.New("provide --speak, --text, or --speak-at")
+	if !opts.mic && opts.text == "" && len(opts.speech) == 0 {
+		return opts, "", errors.New("provide --mic, --speak, --text, or --speak-at")
 	}
 	if math.IsNaN(opts.fps) || opts.fps <= float64(time.Second)/float64(math.MaxInt64) || opts.fps > 1 {
 		return opts, "", errors.New("--fps must be positive and at most 1")
@@ -148,13 +150,6 @@ func start(ctx context.Context, opts options, path, computerCommand string) erro
 		return err
 	}
 	defer func() { _ = mac.Close() }()
-	for i := range opts.speech {
-		pcm, err := speech(ctx, opts.speech[i].text)
-		if err != nil {
-			return err
-		}
-		opts.speech[i].pcm = pcm
-	}
 	opts.timeline = os.Stdout
 	if path != "" {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // Operator-selected timeline file.
@@ -164,5 +159,6 @@ func start(ctx context.Context, opts options, path, computerCommand string) erro
 		defer func() { _ = file.Close() }()
 		opts.timeline = file
 	}
+	opts.control = true
 	return run(ctx, mac, opts)
 }

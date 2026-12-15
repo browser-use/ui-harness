@@ -146,6 +146,9 @@ func findWindow(pid int32, preferredID uint32, title string) (window, error) {
 }
 
 func launchApplication(ctx context.Context, app application, inBackground bool) error {
+	if !cuLiveAllowsInput() {
+		return errors.New("user took control before the app was opened")
+	}
 	args := []string{"-b", app.ID}
 	if app.Path != "" {
 		args = []string{"-a", app.Path}

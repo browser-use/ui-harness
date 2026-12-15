@@ -34,6 +34,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Stream your microphone to the model during a live session.</string>
 <key>NSScreenCaptureUsageDescription</key><string>Capture the window requested by Codex.</string>
 </dict></plist>
 PLIST

@@ -342,16 +342,18 @@ void cu_cursor_click(double x, double y) {
     onMain(^BOOL { press(); return YES; });
 }
 
-void cu_cursor_run(void) {
+void cu_cursor_run(bool show) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        srand48(getpid());
-        makeCursor();
-        build();
-        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
-                                                        object:nil queue:NSOperationQueue.mainQueue
-                                                    usingBlock:^(NSNotification *note) { build(); }];
+        if (show) {
+            srand48(getpid());
+            makeCursor();
+            build();
+            [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                                                            object:nil queue:NSOperationQueue.mainQueue
+                                                        usingBlock:^(NSNotification *note) { build(); }];
+        }
     }
     [NSApp run];
 }

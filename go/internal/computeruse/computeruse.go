@@ -85,7 +85,9 @@ func register(ctx context.Context, server *mcp.Server, session *mcp.ClientSessio
 		if err != nil {
 			return fmt.Errorf("discover macOS Computer Use tools: %w", err)
 		}
-		catalog = append(catalog, *native)
+		if !strings.HasPrefix(native.Name, "live_") {
+			catalog = append(catalog, *native)
+		}
 	}
 	if len(catalog) == 0 {
 		return fmt.Errorf("macOS Computer Use helper advertised no tools")

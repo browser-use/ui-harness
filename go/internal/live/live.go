@@ -21,6 +21,8 @@ type options struct {
 	speech           []utterance
 	timeline         io.Writer
 	browser          []string
+	control          bool
+	mic, voice       bool
 }
 
 type timeline struct {
@@ -62,6 +64,8 @@ type work struct {
 
 type session struct {
 	mac       backend
+	control   *controls
+	voice     *voiceOutput
 	browser   []string
 	conn      *websocket.Conn
 	timeline  *timeline
@@ -73,10 +77,16 @@ type session struct {
 	calls     map[string]context.CancelFunc
 }
 
-func run(ctx context.Context, mac backend, opts options) error {
+func runSession(ctx context.Context, mac backend, opts options, control *controls) error {
 	header := http.Header{"Authorization": {"Bearer " + opts.token}}
 	if len(opts.browser) != 0 {
 		header.Set(livewire.BrowserHeader, "1")
+	}
+	if control != nil {
+		header.Set(livewire.HighlightHeader, "1")
+	}
+	if opts.voice {
+		header.Set(livewire.VoiceHeader, "1")
 	}
 	conn, err := livewire.Dial(ctx, opts.url, header)
 	if err != nil {
@@ -87,28 +97,31 @@ func run(ctx context.Context, mac backend, opts options) error {
 		return err
 	}
 	s := &session{
-		mac: mac, browser: opts.browser, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
+		mac: mac, control: control, browser: opts.browser, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
 		timeline: &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), token: opts.token},
+	}
+	if opts.voice {
+		s.voice = &voiceOutput{mac: mac}
 	}
 	if err := s.frame(ctx); err != nil {
 		return err
 	}
 	start := time.Now()
-	ctx, cancel := context.WithCancel(ctx)
+	workersCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	batches := make(chan []work, 8)
 	workers := []func() error{
-		func() error { return s.receive(ctx, batches) },
-		func() error { return s.actions(ctx, batches) },
-		func() error { return s.inputs(ctx, opts, start) },
+		func() error { return s.receive(workersCtx, batches) },
+		func() error { return s.actions(workersCtx, batches) },
+		func() error { return s.inputs(workersCtx, opts, start) },
 		func() error {
 			interval := time.Duration(float64(time.Second) / opts.fps)
 			for {
-				if err := waitUntil(ctx, time.Now().Add(interval)); err != nil {
+				if err := waitUntil(workersCtx, time.Now().Add(interval)); err != nil {
 					return err
 				}
-				if err := s.frame(ctx); err != nil {
+				if err := s.frame(workersCtx); err != nil {
 					return err
 				}
 			}
@@ -125,6 +138,9 @@ func run(ctx context.Context, mac backend, opts options) error {
 		if workerErr := <-results; workerErr == nil {
 			err = nil
 		}
+	}
+	if err == nil && s.voice != nil {
+		return s.voice.drain(ctx)
 	}
 	return err
 }
@@ -193,22 +209,33 @@ func (s *session) inputs(ctx context.Context, opts options, start time.Time) err
 			return err
 		}
 	}
+	if opts.mic {
+		return s.microphone(ctx, opts.speech, start)
+	}
 	for _, request := range opts.speech {
 		if err := waitUntil(ctx, start.Add(request.at)); err != nil {
 			return err
 		}
-		if err := streamSpeech(ctx, request.pcm, func(msg livewire.Message) error { return s.send(ctx, msg) }); err != nil {
-			return err
-		}
-		if err := s.timeline.record(timelineEvent{Event: "request_end", Input: "speech"}); err != nil {
-			return err
-		}
-		if err := s.send(ctx, livewire.Message{Type: "activity_end"}); err != nil {
+		if err := s.sendSpeech(ctx, request.pcm); err != nil {
 			return err
 		}
 	}
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+func (s *session) sendSpeech(ctx context.Context, pcm []byte) error {
+	if err := streamSpeech(ctx, pcm, func(msg livewire.Message) error { return s.send(ctx, msg) }); err != nil {
+		return err
+	}
+	return s.endSpeech(ctx, "speech")
+}
+
+func (s *session) endSpeech(ctx context.Context, input string) error {
+	if err := s.timeline.record(timelineEvent{Event: "request_end", Input: input}); err != nil {
+		return err
+	}
+	return s.send(ctx, livewire.Message{Type: "activity_end"})
 }
 
 func (s *session) receive(ctx context.Context, batches chan<- []work) error {
@@ -255,8 +282,12 @@ func (s *session) receive(ctx context.Context, batches chan<- []work) error {
 			s.pending.Unlock()
 		case "error":
 			return errors.New(msg.Text)
-		case "model_audio":
-			// Playback is phase 2.
+		case "model_audio", "model_interrupted", "model_turn_complete":
+			if s.voice != nil {
+				if err := s.voice.receive(ctx, msg); err != nil {
+					return err
+				}
+			}
 		default:
 			return errors.New("unexpected relay message")
 		}
@@ -270,8 +301,11 @@ func (s *session) actions(ctx context.Context, batches <-chan []work) error {
 			return ctx.Err()
 		case batch := <-batches:
 			done, err := s.act(ctx, batch)
-			if done || err != nil {
+			if err != nil {
 				return err
+			}
+			if done {
+				return nil
 			}
 		}
 	}
@@ -286,12 +320,25 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 			continue
 		}
 		call := task.call
-		start := time.Now()
 		s.frames.Lock()
 		screen := s.screen
 		s.frames.Unlock()
+		if s.control != nil {
+			if err := s.control.acting(task.ctx, true); err != nil { //nolint:contextcheck // The request context is derived from the session.
+				if task.ctx.Err() != nil {
+					continue
+				}
+				return false, err
+			}
+		}
+		start := time.Now()
 		out, err := execute(task.ctx, s.mac, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
 		completion = time.Now()
+		if s.control != nil {
+			if idleErr := s.control.acting(ctx, false); idleErr != nil {
+				return false, idleErr
+			}
+		}
 		if err != nil {
 			out.Error = redact(err.Error(), s.timeline.token)
 		}
@@ -339,7 +386,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 }
 func toolName(name string) string {
 	switch name {
-	case "open_app", "open_in_browser", "click", "type_text", "press_keys", "scroll", "wait", "done":
+	case "open_app", "open_in_browser", "click", "type_text", "press_keys", "scroll", "draw_highlight", "wait", "done":
 		return name
 	default:
 		return "unknown"

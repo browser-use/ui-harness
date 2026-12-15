@@ -191,21 +191,21 @@ int cu_press(int index) {
     }
 }
 
+static void postEvent(CGEventRef event, int pid) {
+    CGEventSetIntegerValueField(event, kCGEventSourceUserData, CU_EVENT_TAG);
+    if (pid > 0) CGEventPostToPid(pid, event);
+    else CGEventPost(kCGHIDEventTap, event);
+}
+
 static int pair(CGEventRef down, CGEventRef up, int pid, uint32_t milliseconds) {
-    if (!down || !up) {
+    if (!down || !up || !cuLiveAllowsInput()) {
         if (down) CFRelease(down);
         if (up) CFRelease(up);
         return 0;
     }
-    if (pid > 0) {
-        CGEventPostToPid(pid, down);
-        if (milliseconds) usleep(milliseconds * 1000);
-        CGEventPostToPid(pid, up);
-    } else {
-        CGEventPost(kCGHIDEventTap, down);
-        if (milliseconds) usleep(milliseconds * 1000);
-        CGEventPost(kCGHIDEventTap, up);
-    }
+    postEvent(down, pid);
+    if (milliseconds) usleep(milliseconds * 1000);
+    postEvent(up, pid);
     CFRelease(down);
     CFRelease(up);
     return 1;
@@ -280,9 +280,10 @@ int cu_scroll_units(int pid, double x, double y, int dx, int dy, int pixels) {
     CGEventRef event = CGEventCreateScrollWheelEvent(NULL, pixels ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 2, dy, dx);
     if (!event) return 0;
     CGEventSetLocation(event, CGPointMake(x, y));
-    CGEventPost(kCGHIDEventTap, event);
+    int allowed = cuLiveAllowsInput();
+    if (allowed) postEvent(event, 0);
     CFRelease(event);
-    return 1;
+    return allowed;
 }
 
 int cu_scroll(int pid, double x, double y, int dx, int dy) {
@@ -305,7 +306,7 @@ int cu_drag(int pid, double x, double y, double endX, double endY) {
         }
     }
     for (int i = 0; i < 4; i++) {
-        CGEventPost(kCGHIDEventTap, events[i]);
+        postEvent(events[i], 0);
         CFRelease(events[i]);
         if (i < 3) usleep(20000);
     }
@@ -318,7 +319,7 @@ int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
     if (!pointBelongsToProcess(pid, x, y) || !pointBelongsToProcess(pid, endX, endY)) return -1;
     CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointMake(x, y), kCGMouseButtonLeft);
     if (!down) return 0;
-    CGEventPost(kCGHIDEventTap, down);
+    postEvent(down, 0);
     CFRelease(down);
     cu_cursor_slide(endX, endY);
     for (int frame = 1;; frame++) {
@@ -327,7 +328,7 @@ int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
         CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged,
                                                   CGPointMake(x + (endX - x) * p, y + (endY - y) * p), kCGMouseButtonLeft);
         if (drag) {
-            CGEventPost(kCGHIDEventTap, drag);
+            postEvent(drag, 0);
             CFRelease(drag);
         }
         if (p >= 1) break;
@@ -335,7 +336,7 @@ int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
     usleep(20000);
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointMake(endX, endY), kCGMouseButtonLeft);
     if (!up) return 0;
-    CGEventPost(kCGHIDEventTap, up);
+    postEvent(up, 0);
     CFRelease(up);
     return 1;
 }
@@ -381,7 +382,7 @@ int cu_hid_key(int code, uint64_t flags, uint32_t milliseconds) {
     for (int i = 0; i < n; i++) complete = complete && events[i];
     for (int i = 0; i < n; i++) {
         if (complete) {
-            CGEventPost(kCGHIDEventTap, events[i]);
+            postEvent(events[i], 0);
             usleep(i == keyDown && milliseconds ? milliseconds * 1000 : 10000);
         }
         if (events[i]) CFRelease(events[i]);

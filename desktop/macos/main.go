@@ -232,6 +232,9 @@ func editLocked(pid int32, pointer bool, action func() C.int) (status, error) {
 	if err := checkAccessibility(); err != nil {
 		return status{}, err
 	}
+	if !cuLiveAllowsInput() {
+		return status{}, errors.New("user took control before the input was sent")
+	}
 	if C.cu_focus(C.int(pid), C.bool(pointer)) == 0 {
 		return status{}, fmt.Errorf("could not focus process %d; input was skipped", pid)
 	}
@@ -472,17 +475,12 @@ func main() {
 	desktop := &desktop{observed: make(map[int32]observedApp)}
 	desktop.register(server)
 	desktop.registerMac(server)
-	if !agentCursor {
-		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
+	registerLive(server)
 	go func() {
 		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			log.Fatal(err)
 		}
 		os.Exit(0)
 	}()
-	C.cu_cursor_run()
+	C.cu_cursor_run(C.bool(agentCursor))
 }

@@ -10,7 +10,7 @@ The relay serves `GET /healthz` and accepts one authenticated WebSocket at `/v1/
 
 To run the relay directly on the Mac, store the Gemini API key in a regular file with mode `0600` and export `UIH_MODEL_KEY_FILE` with its path. This mode uses `wss://generativelanguage.googleapis.com` by default. If you set `UIH_MODEL_BASE` explicitly in direct mode, use that URL. The relay sends the key in the `x-goog-api-key` handshake header.
 
-On the Mac, build and sign the current Mac Tools app with `desktop/macos/build.sh`. Grant it Accessibility and Screen Recording in the logged-in desktop session. Set `BH_COMPUTER_USE_COMMAND` to the absolute path of `UI Harness Mac Tools.app`. Set `UIH_RELAY_TOKEN` to the same shared secret and `UIH_RELAY_URL` to the relay's HTTPS URL.
+On the Mac, build and sign the current Mac Tools app with `desktop/macos/build.sh`. Grant it Accessibility, Screen Recording, and Input Monitoring in the logged-in desktop session. For microphone input, also grant it Microphone access. If macOS prompts for a new permission, grant it and restart live mode. Set `BH_COMPUTER_USE_COMMAND` to the absolute path of `UI Harness Mac Tools.app`. Set `UIH_RELAY_TOKEN` to the same shared secret and `UIH_RELAY_URL` to the relay's HTTPS URL.
 
 To reuse the installed Mac Tools app's macOS privacy grants, build with its bundle ID and designated requirement. For example, on the Mini use the actual path to its installed app.
 
@@ -28,9 +28,17 @@ ui-harness live --timeline fish.jsonl \
   --speak-at 15 "Make the background ocean blue and add three fish with names."
 ```
 
-Use `--text "…"` for typed input. Repeat `--speak-at` to inject more synthesized utterances at offsets from the session start. Overlapping utterances stream in order. The main display is streamed as JPEG at up to one frame per second. Use `--fps` for a lower rate. The session exits on the model's `done` call, Ctrl-C, or SIGTERM.
+Use `--text "…"` for typed input. Repeat `--speak-at` to inject more synthesized utterances at offsets from the session start. Overlapping utterances stream in order. The main display is streamed as JPEG at up to one frame per second. Use `--fps` for a lower rate. The session ends on the model's `done` call, Ctrl-C, SIGTERM, two presses of Escape within one second, or the floating panel's Stop button. The panel stays above other windows at the top centre without taking keyboard focus. It shows Listening, Acting, Paused, and Done. Moving or clicking the mouse pauses new actions until 1.5 seconds after the last physical pointer event. Mac Tools tags its own events so they leave the idle timer alone.
 
-The timeline records request endings, the first model call, tool latencies, and the final summary. It goes to stdout unless `--timeline` specifies a file. Relay logs are private JSONL files in `~/relay-logs` with timings, byte counts, and tool arguments. They omit the media and bearer token. Phase 1 uses synthesized audio input and has no audio playback or on-screen stop controls.
+```sh
+ui-harness live --mic --voice
+```
+
+`--mic` streams speech from the default microphone as 16 kHz mono PCM16. You can start with the microphone alone or also send an initial text request. Scheduled `--speak-at` utterances share the input stream with the microphone and wait for an ongoing microphone utterance to finish. Microphone audio captured during a synthesized utterance is skipped. `--voice` plays 24 kHz mono model audio through the default output. With both flags enabled, speaking interrupts playback and macOS voice processing reduces speaker echo.
+
+The model can call `draw_highlight(x, y, w, h, label)` with pixel coordinates from the latest frame. The box is click-through and disappears after two seconds.
+
+The timeline records request endings, the first model call, tool latencies, and the final summary. It goes to stdout unless `--timeline` specifies a file. Relay logs are private JSONL files in `~/relay-logs` with timings, byte counts, and tool arguments. They omit the media and bearer token.
 
 ## Fish demo on the Mac
 
