@@ -563,23 +563,32 @@ func TestNoteWorkingApp(t *testing.T) {
 		t.Fatalf("focus action not recorded: lastFront=%d, want 123", got)
 	}
 
-	// open_app: the settle-poll records the app that comes to front (differs
-	// from prevFront 0; the fake's frontmost returns 123).
+	// open_app: the settle-poll records the app that comes to front once the
+	// frontmost differs from the known prevFront (100); the fake returns 123.
 	macOpen := newMac()
-	(&session{mac: macOpen, recordFront: true}).noteWorkingApp(ctx, "open_app", true, nil, 0)
+	(&session{mac: macOpen, recordFront: true}).noteWorkingApp(ctx, "open_app", true, nil, 100)
 	if got := macOpen.lastFront.Load(); got != 123 {
 		t.Fatalf("open_app not recorded: lastFront=%d, want 123", got)
 	}
 
-	// open_app that never comes forward (frontmost stays == prevFront): the
-	// working app is CLEARED, so keep-front idles instead of raising the old app.
 	defer func(d time.Duration) { openFrontSettle = d }(openFrontSettle)
 	openFrontSettle = 60 * time.Millisecond
+
+	// open_app that never comes forward (frontmost stays == prevFront): CLEAR.
 	macMiss := newMac()
 	macMiss.lastFront.Store(999) // a stale prior target that must be cleared
 	(&session{mac: macMiss, recordFront: true}).noteWorkingApp(ctx, "open_app", true, nil, 123)
 	if got := macMiss.lastFront.Load(); got != 0 {
 		t.Fatalf("open_app miss did not clear the target: lastFront=%d, want 0", got)
+	}
+
+	// open_app with an unknown prevFront (0, i.e. the pre-open lookup failed):
+	// we cannot tell the new app from the old, so CLEAR rather than risk the old.
+	macUnknown := newMac()
+	macUnknown.lastFront.Store(999)
+	(&session{mac: macUnknown, recordFront: true}).noteWorkingApp(ctx, "open_app", true, nil, 0)
+	if got := macUnknown.lastFront.Load(); got != 0 {
+		t.Fatalf("open_app with unknown prevFront did not clear: lastFront=%d, want 0", got)
 	}
 
 	// Each case below must leave lastFront untouched (0).

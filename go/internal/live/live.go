@@ -511,17 +511,21 @@ func (s *session) noteWorkingApp(ctx context.Context, name string, ok bool, exec
 	if openAction(name) {
 		// `open` returns before the launched app is frontmost, so the frontmost
 		// right now is still the app we left. Wait for it to change to the new
-		// app, then record that. If it never comes forward in time, clear the
-		// target: keep-front then idles (an unknown target raises nothing) until
-		// the next action records one, rather than raising the old app.
-		deadline := time.Now().Add(openFrontSettle)
-		for time.Now().Before(deadline) {
-			if pid, err := s.mac.frontmost(ctx); err == nil && pid > 0 && pid != prevFront {
-				s.mac.lastFront.Store(pid)
-				return
-			}
-			if waitUntil(ctx, time.Now().Add(100*time.Millisecond)) != nil {
-				return
+		// app, then record that. Any other outcome — we never learned the app we
+		// were leaving (prevFront unknown), the new app never came forward, or
+		// the call was cancelled mid-wait — clears the working app, so keep-front
+		// idles (an unknown target raises nothing) rather than raising the old
+		// app over the new one.
+		if prevFront > 0 {
+			deadline := time.Now().Add(openFrontSettle)
+			for time.Now().Before(deadline) {
+				if pid, err := s.mac.frontmost(ctx); err == nil && pid > 0 && pid != prevFront {
+					s.mac.lastFront.Store(pid)
+					return
+				}
+				if waitUntil(ctx, time.Now().Add(100*time.Millisecond)) != nil {
+					break
+				}
 			}
 		}
 		s.mac.lastFront.Store(0)
