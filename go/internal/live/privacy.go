@@ -323,7 +323,7 @@ func (p *windowPrivacy) action(w desktopWindow) windowAction {
 	switch w.Owner {
 	case "Finder", "Dock", "Window Server", "WindowServer", "Control Center", "ControlCenter",
 		"NotificationCenter", "Notification Center", "NotificationCenterUI", "Do Not Disturb", "DoNotDisturb", "DnD",
-		"SystemUIServer", "Spotlight", "TextEdit":
+		"SystemUIServer", "Spotlight", "TextEdit", "Notes", "WindowManager":
 		return allowWindow
 	default:
 		if w.Helper || (w.Owner == "Google Chrome" && p.chromePID > 0 && w.PID == p.chromePID) {
