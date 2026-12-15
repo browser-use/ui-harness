@@ -65,7 +65,7 @@ func TestTerraRequestModel(t *testing.T) {
 			}))
 			defer provider.Close()
 			config := Config{Model: terraModel}
-			if err := config.configureTerra(provider.URL, "", ""); err != nil {
+			if err := config.configureTerra(provider.URL, "", "", false); err != nil {
 				t.Fatal(err)
 			}
 			api := newTerraAPI(config, clientFeatures{})
@@ -254,6 +254,23 @@ func TestTerraResponseError(t *testing.T) {
 	}
 }
 
+func TestTerraAPIKeyRequestBytes(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const want = `{"input":[{"role":"user"}],"instructions":"test","model":"gpt-6.1-terra","parallel_tool_calls":false,"previous_response_id":"prior","reasoning":{"effort":"low"},"store":true,"tool_choice":"none","tools":[]}`
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != want || r.Header.Get("Authorization") != "Bearer api-key" {
+			t.Errorf("unexpected API-key request body %s, err = %v", body, err)
+		}
+		_, _ = io.WriteString(w, `{"id":"reply","status":"completed"}`)
+	}))
+	defer provider.Close()
+	api := newTerraAPI(Config{ModelBase: provider.URL, modelKey: "api-key"}, clientFeatures{})
+	api.instructions, api.effort, api.tools = "test", "low", []object{}
+	if _, err := api.respond(t.Context(), "prior", []object{{"role": "user"}}, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDelegatedTerraReturnsItsReply(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -282,16 +299,16 @@ func TestConfigureTerra(t *testing.T) {
 		t.Fatal(err)
 	}
 	var config Config
-	if err := config.configureTerra("", "", ""); err != nil || config.ModelBase != terraBase || config.modelKey != "" {
+	if err := config.configureTerra("", "", "", false); err != nil || config.ModelBase != terraBase || config.modelKey != "" {
 		t.Fatal("expected keyless integration")
 	}
-	if err := config.configureTerra(terraBase, keyFile, ""); err == nil {
+	if err := config.configureTerra(terraBase, keyFile, "", false); err == nil {
 		t.Fatal("accepted API key for integration origin")
 	}
-	if err := config.configureTerra("", "", keyFile); err == nil {
+	if err := config.configureTerra("", "", keyFile, false); err == nil {
 		t.Fatal("accepted a Gemini token file")
 	}
-	if err := config.configureTerra("", keyFile, ""); err != nil || config.ModelBase != openAIBase || config.modelKey != "private-key" {
+	if err := config.configureTerra("", keyFile, "", false); err != nil || config.ModelBase != openAIBase || config.modelKey != "private-key" {
 		t.Fatal("expected direct OpenAI with API key")
 	}
 }

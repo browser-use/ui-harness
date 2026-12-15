@@ -9,6 +9,11 @@ import (
 
 // ReadSecretFile reads a single printable credential from a private file.
 func ReadSecretFile(path, env, credential string) (string, error) {
+	return ReadSecretFileLimit(path, env, credential, 4096)
+}
+
+// ReadSecretFileLimit reads a private credential with the given file size limit.
+func ReadSecretFileLimit(path, env, credential string, maxSecretBytes int64) (string, error) {
 	if info, err := os.Stat(path); err != nil || info.Mode() != 0o600 {
 		return "", fmt.Errorf("%s must be a regular file with mode 0600", env)
 	}
@@ -21,10 +26,9 @@ func ReadSecretFile(path, env, credential string) (string, error) {
 	if err != nil || info.Mode() != 0o600 {
 		return "", fmt.Errorf("%s must be a regular file with mode 0600", env)
 	}
-	const maxSecretBytes = 4096
 	raw, err := io.ReadAll(io.LimitReader(file, maxSecretBytes+1))
 	secret := strings.TrimSpace(string(raw))
-	if err != nil || len(raw) > maxSecretBytes || secret == "" || strings.ContainsFunc(secret, func(c rune) bool { return c <= ' ' || c > '~' }) {
+	if err != nil || int64(len(raw)) > maxSecretBytes || secret == "" || strings.ContainsFunc(secret, func(c rune) bool { return c <= ' ' || c > '~' }) {
 		return "", fmt.Errorf("%s must contain one %s", env, credential)
 	}
 	return secret, nil
