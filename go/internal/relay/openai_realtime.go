@@ -390,12 +390,19 @@ func bridgeOpenAIRealtime(ctx context.Context, mac, model *websocket.Conn, event
 	var active, createResponse bool
 	var task realtimeTask
 	var queued []realtimeFunctionCall
-	var skipQueued bool
+	var skipQueued, superseded bool
 	interrupt := func() {
 		if task.cancel != nil {
 			task.cancel()
 		}
-		skipQueued = len(queued) > 0
+		if active {
+			// Function calls from the in-flight response are now obsolete:
+			// they must still be answered, but must not start a desktop task.
+			superseded = true
+		}
+		if len(queued) > 0 {
+			skipQueued = true
+		}
 	}
 	for {
 		// Coalesce frames while Terra is busy and accept results only for
@@ -498,11 +505,29 @@ func bridgeOpenAIRealtime(ctx context.Context, mac, model *websocket.Conn, event
 					return err
 				}
 			}
-			queued = append(queued, calls...)
+			if superseded {
+				// The user interrupted the response that produced these calls.
+				// Answer them so the conversation stays consistent, but do not
+				// queue them: the obsolete task must never start.
+				for _, call := range calls {
+					if err := livewire.Write(ctx, model, realtimeFunctionOutput(call.CallID, taskInterrupted)); err != nil {
+						return err
+					}
+				}
+			} else {
+				queued = append(queued, calls...)
+			}
+			if event.Type == "response.done" {
+				superseded = false
+			}
 		case result := <-task.done:
-			// An interrupting turn requests its own reply when the text
-			// arrives or Realtime commits the audio.
-			createResponse = createResponse || !errors.Is(task.ctx.Err(), context.Canceled)
+			// Speak the task outcome only when the user is not interrupting.
+			// If they are speaking, their turn drives the single reply once the
+			// text arrives or Realtime commits the audio, so the completed task
+			// does not produce a second, stale reply.
+			if !errors.Is(task.ctx.Err(), context.Canceled) && !mic && !serverSpeech {
+				createResponse = true
+			}
 			task.cancel()
 			if len(task.waiting) > 0 {
 				ids := make([]string, 0, len(task.waiting))

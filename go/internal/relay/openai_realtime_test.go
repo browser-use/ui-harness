@@ -407,6 +407,37 @@ func TestOpenAIRealtimeDelegationTimeout(t *testing.T) {
 	s.modelInput(`"type":"response.create"`)
 }
 
+func TestOpenAIRealtimeInterruptDiscardsObsoleteCall(t *testing.T) {
+	started := make(chan struct{}, 1)
+	run := func(context.Context, *terraInput, <-chan livewire.Message, func(livewire.Message) error) (string, error) {
+		started <- struct{}{}
+		return "Opened Notes.", nil
+	}
+	s := newRealtimeTestSession(t, true, realtimeTaskLimit, run)
+
+	// The user changes their mind while a response is still being generated,
+	// so no function call is queued yet when the interrupt arrives.
+	s.write(s.model, object{"type": "response.created"})
+	s.write(s.mac, livewire.Message{Type: "text", Text: "Never mind."})
+	s.modelInput(`"text":"Never mind."`)
+
+	// The obsolete response then emits its function call. It must be answered
+	// as interrupted and must not start a desktop task.
+	s.write(s.model, object{"type": "response.done", "response": object{
+		"status": "completed", "output": []object{{"type": "function_call", "call_id": "voice-call",
+			"name": runComputerTask, "arguments": `{"task":"Open Notes"}`}},
+	}})
+	s.macOutput("model_turn_complete")
+	s.modelInput(`"output":"The desktop task was interrupted by the user."`)
+	s.modelInput(`"type":"response.create"`)
+
+	select {
+	case <-started:
+		t.Fatal("obsolete desktop task started after the user interrupted")
+	default:
+	}
+}
+
 func TestOpenAIRealtimeTextReply(t *testing.T) {
 	s := newRealtimeTestSession(t, false, realtimeTaskLimit, nil)
 	if !bytes.Contains(s.setup, []byte(`"output_modalities":["text"]`)) {
