@@ -248,6 +248,7 @@ func TestOpenAIRealtimeDelegation(t *testing.T) {
 		`"type":"realtime"`, `"output_modalities":["audio"]`, `"format":{"rate":24000,"type":"audio/pcm"}`,
 		`"create_response":false`, `"interrupt_response":true`, `"type":"server_vad"`, `"voice":"marin"`,
 		`"model":"gpt-4o-mini-transcribe"`, `"name":"run_computer_task"`, `"required":["task"]`,
+		`first tell the user in one short sentence what you are about to do`,
 	} {
 		if !bytes.Contains(s.setup, []byte(want)) {
 			t.Errorf("Realtime setup lacks %s: %s", want, s.setup)
@@ -405,6 +406,20 @@ func TestOpenAIRealtimeDelegationTimeout(t *testing.T) {
 	s.write(s.mac, livewire.Message{Type: "text", Text: "Try again."})
 	s.modelInput(`"text":"Try again."`)
 	s.modelInput(`"type":"response.create"`)
+}
+
+func TestRealtimeTaskDeadline(t *testing.T) {
+	if got := realtimeTaskDeadline(); got != realtimeTaskLimit {
+		t.Fatalf("default deadline = %v, want %v", got, realtimeTaskLimit)
+	}
+	t.Setenv("UIH_REALTIME_TASK_LIMIT", "240")
+	if got := realtimeTaskDeadline(); got != 240*time.Second {
+		t.Fatalf("override deadline = %v, want 240s", got)
+	}
+	t.Setenv("UIH_REALTIME_TASK_LIMIT", "nope")
+	if got := realtimeTaskDeadline(); got != realtimeTaskLimit {
+		t.Fatalf("invalid override = %v, want default %v", got, realtimeTaskLimit)
+	}
 }
 
 func TestOpenAIRealtimeInterruptDiscardsObsoleteCall(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,18 @@ const (
 	realtimeTaskLimit  = 120 * time.Second
 	taskInterrupted    = "The desktop task was interrupted by the user."
 )
+
+// realtimeTaskDeadline is the per-task Terra deadline. UIH_REALTIME_TASK_LIMIT
+// (whole seconds, positive) overrides the default for long demo tasks; the
+// product default stays realtimeTaskLimit.
+func realtimeTaskDeadline() time.Duration {
+	if v := os.Getenv("UIH_REALTIME_TASK_LIMIT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return realtimeTaskLimit
+}
 
 func isOpenAIRealtimeModel(model string) bool {
 	return strings.HasPrefix(model, "gpt-realtime")
@@ -98,7 +111,7 @@ func setupOpenAIRealtime(ctx context.Context, conn *websocket.Conn, voice bool) 
 		modality, instructions = "audio", "Talk with the user in concise spoken replies. "
 		audio["output"] = object{"format": format, "voice": "marin"}
 	}
-	instructions += "For a request that requires seeing or using the Mac, delegate it to run_computer_task. " +
+	instructions += "For a request that requires seeing or using the Mac, first tell the user in one short sentence what you are about to do, then delegate it to run_computer_task. " +
 		"When the tool returns, tell the user what it reports. " +
 		"If the user interrupts a task, respond to their latest instruction."
 	update := object{"type": "session.update", "session": object{
@@ -342,7 +355,7 @@ func openAIRealtimeSession(ctx context.Context, mac *websocket.Conn, config Conf
 	config.ModelBase = openAIBase
 	api := newTerraAPI(config, features)
 	api.instructions += " Report the outcome or blocker concisely."
-	return bridgeOpenAIRealtime(ctx, mac, model, events, features.voice, realtimeTaskLimit, func(ctx context.Context, input *terraInput, messages <-chan livewire.Message, send func(livewire.Message) error) (string, error) {
+	return bridgeOpenAIRealtime(ctx, mac, model, events, features.voice, realtimeTaskDeadline(), func(ctx context.Context, input *terraInput, messages <-chan livewire.Message, send func(livewire.Message) error) (string, error) {
 		return api.drive(ctx, events, messages, nil, input, true, send)
 	})
 }
@@ -522,10 +535,10 @@ func bridgeOpenAIRealtime(ctx context.Context, mac, model *websocket.Conn, event
 			}
 		case result := <-task.done:
 			// Speak the task outcome unless the user interrupted (cancelled)
-			// the task, in which case their own turn drives the single reply
-			// once the text arrives or Realtime commits the audio. A completion
-			// or timeout that was not cancelled always surfaces its reply, so a
-			// false-started utterance that never commits cannot strand it.
+			// the task, in which case their own turn drives the reply once the
+			// text arrives or Realtime commits the audio. A speech turn that
+			// starts but never commits can still defer or strand this reply;
+			// that pre-existing VAD edge case is verified on a real Mac.
 			createResponse = createResponse || !errors.Is(task.ctx.Err(), context.Canceled)
 			task.cancel()
 			if len(task.waiting) > 0 {
