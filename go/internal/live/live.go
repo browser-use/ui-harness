@@ -84,7 +84,8 @@ type session struct {
 	refreshed   chan struct{}
 	pending     sync.Mutex
 	calls       map[string]context.CancelFunc
-	recordFront bool // record the working app after each action, for the keep-front worker
+	recordFront bool       // record the working app after each action, for the keep-front worker
+	frontMu     sync.Mutex // held across a focus-changing action and across a keep-front raise, so the two never interleave
 }
 
 func runSession(ctx context.Context, mac *desktop, opts options, control *controls, replies io.Writer) error {
@@ -372,14 +373,29 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 				return false, err
 			}
 		}
+		// For a focus-changing action, hold frontMu from before the switch until
+		// the new working app is recorded, so a keep-front tick can never run
+		// mid-switch and raise the app the agent just left. No continue/return
+		// sits between Lock and Unlock below.
+		recordFocus := s.recordFront && focusChangingAction(call.Name)
+		var prevFront int32
+		if recordFocus {
+			s.frontMu.Lock()
+			if openAction(call.Name) {
+				prevFront, _ = s.mac.frontmost(task.ctx) // the app we are leaving; an open isn't frontmost yet
+			}
+		}
 		start := time.Now()
 		out, err := s.mac.execute(task.ctx, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
 		completion = time.Now()
 		if err != nil {
 			out.Error = redact(err.Error(), s.timeline.tokens...)
 		}
+		if recordFocus {
+			s.noteWorkingApp(task.ctx, call.Name, out.OK, err, prevFront)
+			s.frontMu.Unlock()
+		}
 		latency := completion.Sub(start).Milliseconds()
-		s.noteWorkingApp(task.ctx, call.Name, out.OK, err)
 		event := timelineEvent{
 			Event: "tool_call", Tool: toolName(call.Name), LatencyMS: &latency, OK: &out.OK,
 			Error: out.Error, Position: out.Position,
@@ -464,17 +480,17 @@ func (s *session) keepFront(ctx context.Context) error {
 }
 
 func (s *session) keepFrontTick(ctx context.Context, ignore map[int32]bool) {
+	// Hold frontMu for the whole decide-and-raise, so no focus-changing action
+	// runs between reading the target and raising it. act() holds the same lock
+	// across a focus action until it has recorded the new working app.
+	s.frontMu.Lock()
+	defer s.frontMu.Unlock()
 	target := s.mac.lastFront.Load()
 	if target <= 0 || ignore[target] {
 		return // nothing recorded yet, or the working app is one we never raise
 	}
 	front, err := s.mac.frontmost(ctx)
 	if err != nil || front == target || ignore[front] {
-		return
-	}
-	// Re-read the target: an action may have moved to a new app while we read
-	// the frontmost, so don't raise an app the agent has already left.
-	if s.mac.lastFront.Load() != target {
 		return
 	}
 	// Bring the working window back in front. The helper's focus verb respects
@@ -488,13 +504,34 @@ func (s *session) keepFrontTick(ctx context.Context, ignore map[int32]bool) {
 // sessions, only after a successful focus-changing action, and it reads the
 // frontmost app AFTER the action so it covers every path (click, type, key,
 // scroll, app/browser open), not just the ones that call target().
-func (s *session) noteWorkingApp(ctx context.Context, name string, ok bool, execErr error) {
+func (s *session) noteWorkingApp(ctx context.Context, name string, ok bool, execErr error, prevFront int32) {
 	if !s.recordFront || execErr != nil || !ok || !focusChangingAction(name) {
 		return
+	}
+	if openAction(name) {
+		// `open` returns before the launched app is frontmost, so the frontmost
+		// right now is still the app we left. Wait (≤2s) for it to change, then
+		// take whatever is in front; if it never changes, record that anyway.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if pid, err := s.mac.frontmost(ctx); err == nil && pid > 0 && pid != prevFront {
+				s.mac.lastFront.Store(pid)
+				return
+			}
+			if waitUntil(ctx, time.Now().Add(100*time.Millisecond)) != nil {
+				return
+			}
+		}
 	}
 	if pid, err := s.mac.frontmost(ctx); err == nil && pid > 0 {
 		s.mac.lastFront.Store(pid)
 	}
+}
+
+// openAction reports whether a tool action launches an app, which does not
+// become frontmost until after the action returns.
+func openAction(name string) bool {
+	return name == "open_app" || name == "open_in_browser"
 }
 
 // focusChangingAction reports whether a tool action can change which app is in

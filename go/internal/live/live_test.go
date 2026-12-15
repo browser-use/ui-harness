@@ -558,9 +558,17 @@ func TestNoteWorkingApp(t *testing.T) {
 	// recordFront on + a successful focus-changing action: records the frontmost app.
 	mac := newMac()
 	on := &session{mac: mac, recordFront: true}
-	on.noteWorkingApp(ctx, "type_text", true, nil)
+	on.noteWorkingApp(ctx, "type_text", true, nil, 0)
 	if got := mac.lastFront.Load(); got != 123 {
 		t.Fatalf("focus action not recorded: lastFront=%d, want 123", got)
+	}
+
+	// open_app: the settle-poll records the app that comes to front (differs
+	// from prevFront 0; the fake's frontmost returns 123).
+	macOpen := newMac()
+	(&session{mac: macOpen, recordFront: true}).noteWorkingApp(ctx, "open_app", true, nil, 0)
+	if got := macOpen.lastFront.Load(); got != 123 {
+		t.Fatalf("open_app not recorded: lastFront=%d, want 123", got)
 	}
 
 	// Each case below must leave lastFront untouched (0).
@@ -580,7 +588,7 @@ func TestNoteWorkingApp(t *testing.T) {
 	for _, c := range cases {
 		m := newMac()
 		s := &session{mac: m, recordFront: c.record}
-		s.noteWorkingApp(ctx, c.name, c.ok, c.execErr)
+		s.noteWorkingApp(ctx, c.name, c.ok, c.execErr, 0)
 		if got := m.lastFront.Load(); got != 0 {
 			t.Errorf("%s: recorded lastFront=%d, want 0 (%s)", c.name, got, c.why)
 		}
