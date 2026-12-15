@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-    printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] <output-directory>\n       [NO_PRIVACY_MASK=1] PRIVACY_CHECK=1 %s\n' "$0" "$0"
+    printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] [--text "<task instruction>"] <output-directory>\n       [NO_PRIVACY_MASK=1] PRIVACY_CHECK=1 %s\n\nWith --text, runs a generic computer-use task (no TextEdit/Desktop setup); without it, runs the built-in fish-website demo.\n' "$0" "$0"
 }
 
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
@@ -14,13 +14,21 @@ if [ "${PRIVACY_CHECK:-0}" = 1 ]; then
 fi
 
 limit=300
-case ${1:-} in
-    -h|--help) usage; exit 0 ;;
-    --timeout)
-        [ "$#" -ge 2 ] || { usage >&2; exit 2; }
-        limit=$2
-        shift 2 ;;
-esac
+task_text=
+while [ "$#" -gt 0 ]; do
+    case ${1:-} in
+        -h|--help) usage; exit 0 ;;
+        --timeout)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            limit=$2; shift 2 ;;
+        --text)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            task_text=$2; shift 2 ;;
+        --) shift; break ;;
+        -*) usage >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
 case $limit in
     ''|*[!0-9]*) usage >&2; exit 2 ;;
 esac
@@ -211,24 +219,28 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-quit_textedit
-prefs_backup=$(mktemp -d)
-set_textedit_pref RichText -bool false
-set_textedit_pref RichTextWithGraphics -bool false
-set_textedit_pref AddExtensionToNewPlainTextFiles -bool false
-set_textedit_pref NSNavLastRootDirectory -string "$HOME/Desktop"
-set_textedit_pref NSNavLastCurrentDirectoryForOpen -string "$HOME/Desktop"
-if ! restart_error=$(LC_ALL=C aqua /usr/bin/killall cfprefsd 2>&1); then
-    case $restart_error in
-        *'No matching processes'*) ;;
-        *) printf 'Could not restart cfprefsd in Aqua: %s\n' "$restart_error" >&2; exit 1 ;;
-    esac
+# TextEdit/Desktop setup is only for the built-in fish demo. A generic --text
+# task (e.g. research -> Apple Note) drives its own apps, so skip it.
+if [ -z "$task_text" ]; then
+    quit_textedit
+    prefs_backup=$(mktemp -d)
+    set_textedit_pref RichText -bool false
+    set_textedit_pref RichTextWithGraphics -bool false
+    set_textedit_pref AddExtensionToNewPlainTextFiles -bool false
+    set_textedit_pref NSNavLastRootDirectory -string "$HOME/Desktop"
+    set_textedit_pref NSNavLastCurrentDirectoryForOpen -string "$HOME/Desktop"
+    if ! restart_error=$(LC_ALL=C aqua /usr/bin/killall cfprefsd 2>&1); then
+        case $restart_error in
+            *'No matching processes'*) ;;
+            *) printf 'Could not restart cfprefsd in Aqua: %s\n' "$restart_error" >&2; exit 1 ;;
+        esac
+    fi
+    if ! rich_text=$(textedit_defaults read RichText) || [ "$rich_text" != 0 ]; then
+        printf 'TextEdit setup failed: expected RichText=0 in Aqua after restarting cfprefsd.\n' >&2
+        exit 1
+    fi
+    aqua /bin/rm -f "$HOME/Desktop/fish.html"
 fi
-if ! rich_text=$(textedit_defaults read RichText) || [ "$rich_text" != 0 ]; then
-    printf 'TextEdit setup failed: expected RichText=0 in Aqua after restarting cfprefsd.\n' >&2
-    exit 1
-fi
-aqua /bin/rm -f "$HOME/Desktop/fish.html"
 
 if [ -n "$port" ]; then
     "$root/ui-harness" relay --listen "127.0.0.1:$port" --events "$out/relay-events.jsonl" >"$out/relay.log" 2>&1 &
@@ -280,13 +292,18 @@ UIH_LIVE_BROWSER=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))
 UIH_LIVE_BROWSER_PID=$chrome_pid
 export UIH_LIVE_BROWSER UIH_LIVE_BROWSER_PID
 
-textedit_started=1
-aqua /usr/bin/open -F -b com.apple.TextEdit
-
-python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$gui_uid" "$root/ui-harness" live \
-    --speak "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome." \
-    --speak-at 12 "Make the background ocean blue and add three fish with names." \
-    --timeline "$out/timeline.jsonl" --frame-stream &
+if [ -z "$task_text" ]; then
+    textedit_started=1
+    aqua /usr/bin/open -F -b com.apple.TextEdit
+    python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$gui_uid" "$root/ui-harness" live \
+        --speak "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome." \
+        --speak-at 12 "Make the background ocean blue and add three fish with names." \
+        --timeline "$out/timeline.jsonl" --frame-stream &
+else
+    python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$gui_uid" "$root/ui-harness" live \
+        --text "$task_text" \
+        --timeline "$out/timeline.jsonl" --frame-stream &
+fi
 demo_pid=$!
 status=0
 wait "$demo_pid" || status=$?
