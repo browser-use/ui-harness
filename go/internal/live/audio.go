@@ -19,6 +19,19 @@ type utterance struct {
 	pcm  []byte
 }
 
+func synthesize(ctx context.Context, requests []utterance) error {
+	for i := range requests {
+		if requests[i].pcm == nil {
+			pcm, err := speech(ctx, requests[i].text)
+			if err != nil {
+				return err
+			}
+			requests[i].pcm = pcm
+		}
+	}
+	return nil
+}
+
 func speech(ctx context.Context, text string) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "ui-harness-speech-")
 	if err != nil {

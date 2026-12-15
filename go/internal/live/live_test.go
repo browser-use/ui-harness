@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,8 +27,13 @@ import (
 
 type fakeMac struct {
 	jpeg    []byte
+	legacy  bool
 	mu      sync.Mutex
 	actions []string
+}
+
+func (mac *fakeMac) HasTool(_ context.Context, tool string) (bool, error) {
+	return tool == "screen_target" && !mac.legacy, nil
 }
 
 func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToolResult, error) {
@@ -35,16 +41,78 @@ func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToo
 	defer mac.mu.Unlock()
 	switch tool {
 	case "screenshot_screen":
+		if mac.legacy {
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.ImageContent{Data: mac.jpeg, MIMEType: "image/jpeg"}},
+				StructuredContent: map[string]int{"width_px": 2560, "height_px": 1600},
+			}, nil
+		}
 		return &mcp.CallToolResult{
 			Content:           []mcp.Content{&mcp.ImageContent{Data: mac.jpeg, MIMEType: "image/jpeg"}},
 			StructuredContent: map[string]float64{"x_points": 12, "y_points": 8, "width_points": 1440, "height_points": 900},
 		}, nil
 	case "screen_target":
+		if mac.legacy {
+			return nil, fmt.Errorf("unknown tool: %s", tool)
+		}
 		return &mcp.CallToolResult{StructuredContent: map[string]int{"pid": 123}}, nil
+	case "list_windows":
+		if !mac.legacy {
+			return nil, fmt.Errorf("unexpected tool: %s", tool)
+		}
+		return &mcp.CallToolResult{StructuredContent: json.RawMessage(`{"windows":[
+			{"pid":456,"bounds":{"X":600,"Y":400,"Width":250,"Height":200}},
+			{"pid":789,"bounds":{"X":10,"Y":30,"Width":1000,"Height":700}}
+		],"total":2}`)}, nil
 	default:
 		encoded, _ := json.Marshal(args)
 		mac.actions = append(mac.actions, tool+" "+string(encoded))
 		return &mcp.CallToolResult{}, nil
+	}
+}
+
+func TestLegacyMacTools(t *testing.T) {
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 2560, 1600)), nil); err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeMac{jpeg: frame.Bytes(), legacy: true}
+	ctx := t.Context()
+	sizeQueries := 0
+	mac, err := newDesktop(ctx, backend, func(_ context.Context, script string) ([]byte, error) {
+		switch script {
+		case displaySize:
+			sizeQueries++
+			return []byte(`{"width_points":1440,"height_points":900}`), nil
+		case frontmostPID:
+			return []byte("789\n"), nil
+		default:
+			return nil, fmt.Errorf("unexpected AppKit query")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var screen geometry
+	for range 2 {
+		_, screen, err = mac.capture(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sizeQueries != 1 || screen.pixelsX != 1280 || screen.pixelsY != 800 {
+		t.Fatalf("display size queries = %d, frame geometry = %+v", sizeQueries, screen)
+	}
+	for _, action := range []struct{ name, args, want string }{
+		{"click", `{"x":640,"y":400}`, `click {"pid":456,"x":720,"y":450}`},
+		{"scroll", `{"x":0,"y":0,"dx":0,"dy":3}`, `scroll {"dx":0,"dy":3,"pid":789,"x":0,"y":0}`},
+		{"type_text", `{"text":"fish"}`, `type_text {"pid":789,"text":"fish"}`},
+		{"press_keys", `{"keys":"cmd+s"}`, `press_key {"key":"cmd+s","pid":789}`},
+	} {
+		out, err := mac.execute(ctx, screen, nil, livewire.Call{Name: action.name, Args: json.RawMessage(action.args)})
+		if err != nil || !out.OK || len(backend.actions) == 0 || backend.actions[len(backend.actions)-1] != action.want {
+			t.Fatalf("%s: got %v, %v, actions %v; want %s", action.name, out, err, backend.actions, action.want)
+		}
 	}
 }
 
@@ -55,14 +123,24 @@ func TestLiveLoop(t *testing.T) {
 	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 2560, 1600)), nil); err != nil {
 		t.Fatal(err)
 	}
-	mac := &fakeMac{jpeg: frame.Bytes()}
+	backend := &fakeMac{jpeg: frame.Bytes()}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	mac, err := newDesktop(ctx, backend, func(context.Context, string) ([]byte, error) {
+		return nil, fmt.Errorf("unexpected AppKit query")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	secondUtterance := make(chan time.Duration, 1)
 	serverErrors := make(chan error, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(livewire.BrowserHeader) != "1" {
 			serverErrors <- fmt.Errorf("live did not advertise its dedicated browser")
+			return
+		}
+		if r.Header.Get(livewire.VoiceHeader) != "" || r.Header.Get(livewire.HighlightHeader) != "" {
+			serverErrors <- fmt.Errorf("live advertised unavailable voice or highlight")
 			return
 		}
 		conn, err := websocket.Accept(w, r, nil)
@@ -77,7 +155,7 @@ func TestLiveLoop(t *testing.T) {
 	t.Setenv(livewire.TokenEnv, "test")
 	t.Setenv("UIH_LIVE_BROWSER", `["/bin/sh","-c","printf '%s\\n' \"$@\" > \"$UIH_TEST_BROWSER_ARGS\"","mock-chrome","--user-data-dir=/tmp/demo profile"]`)
 	opts, path, err := parse([]string{
-		"--relay-url", server.URL, "--speak", "first", "--speak-at", "1.5", "second",
+		"--relay-url", server.URL, "--mic", "--voice", "--speak", "first", "--speak-at", "1.5", "second",
 		"--speak-at", "20", "should not play", "--timeline", "result.jsonl",
 	})
 	if err != nil || path != "result.jsonl" || len(opts.speech) != 3 || opts.fps != 1 {
@@ -87,7 +165,8 @@ func TestLiveLoop(t *testing.T) {
 		opts.speech[i].pcm = bytes.Repeat([]byte{byte(i + 1), 0}, livewire.Rate/8)
 	}
 	opts.timeline = &timeline
-	clientErr := run(ctx, mac, opts)
+	var stderr bytes.Buffer
+	clientErr := run(ctx, mac, opts, &stderr)
 	select {
 	case err := <-serverErrors:
 		if err != nil {
@@ -99,6 +178,10 @@ func TestLiveLoop(t *testing.T) {
 	if clientErr != nil {
 		t.Fatal(clientErr)
 	}
+	if notice := stderr.String(); strings.Count(notice, "\n") != 1 ||
+		!strings.Contains(notice, "live controls, microphone input, voice playback, and highlights") {
+		t.Fatalf("expected one missing-features notice, got %q", notice)
+	}
 	args, err := os.ReadFile(browserArgs)
 	if want := "--user-data-dir=/tmp/demo profile\nfile:///tmp/fish%20%231.html\n"; string(args) != want || err != nil {
 		t.Fatalf("browser arguments %q (%v), want %q", args, err, want)
@@ -106,16 +189,15 @@ func TestLiveLoop(t *testing.T) {
 	if delay := <-secondUtterance; delay < 1400*time.Millisecond || delay > 2500*time.Millisecond {
 		t.Errorf("--speak-at reached the relay at %s from first utterance start", delay)
 	}
-	for i, want := range []string{
+	wantActions := []string{
 		`click {"pid":123,"x":732,"y":458}`,
 		`scroll {"dx":-3,"dy":4,"pid":123,"x":12,"y":8}`,
 		`launch_app {"app":"TextEdit"}`,
 		`type_text {"pid":123,"text":"fish"}`,
 		`press_key {"key":"cmd+s","pid":123}`,
-	} {
-		if i >= len(mac.actions) || mac.actions[i] != want {
-			t.Fatalf("Mac actions: %v; want entry %d to be %s", mac.actions, i, want)
-		}
+	}
+	if !slices.Equal(backend.actions, wantActions) {
+		t.Fatalf("Mac actions: %v; want %v", backend.actions, wantActions)
 	}
 	dec := json.NewDecoder(&timeline)
 	var events []string

@@ -69,6 +69,18 @@ func (b *Backend) Call(ctx context.Context, tool string, args any) (*mcp.CallToo
 	return b.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 }
 
+func (b *Backend) HasTool(ctx context.Context, name string) (bool, error) {
+	for tool, err := range b.session.Tools(ctx, nil) {
+		if err != nil {
+			return false, fmt.Errorf("discover macOS Computer Use tools: %w", err)
+		}
+		if tool.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Gate runs before each desktop tool call; an error refuses the call, and
 // done runs when the call ends.
 type Gate func(ctx context.Context, tool string, readOnly bool, args json.RawMessage) (done func(), err error)

@@ -3,6 +3,8 @@ package live
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"time"
 )
 
@@ -13,8 +15,13 @@ type controls struct {
 	pcm chan []byte
 }
 
-func run(ctx context.Context, mac backend, opts options) error {
-	if !opts.control {
+func run(ctx context.Context, mac *desktop, opts options, stderr io.Writer) error {
+	if !mac.liveControls {
+		_, _ = fmt.Fprintln(stderr, "Mac Tools is missing live session tools. Running without live controls, microphone input, voice playback, and highlights. Use --text, --speak, or --speak-at for input.")
+		opts.mic, opts.voice = false, false
+		if err := synthesize(ctx, opts.speech); err != nil {
+			return err
+		}
 		return runSession(ctx, mac, opts, nil)
 	}
 	setup, cancelSetup := context.WithTimeout(ctx, 10*time.Second)
@@ -45,14 +52,7 @@ func run(ctx context.Context, mac backend, opts options) error {
 		defer close(monitored)
 		stop(control.monitor(sessionCtx))
 	}()
-	for i := range opts.speech {
-		if opts.speech[i].pcm == nil {
-			opts.speech[i].pcm, err = speech(sessionCtx, opts.speech[i].text)
-			if err != nil {
-				break
-			}
-		}
-	}
+	err = synthesize(sessionCtx, opts.speech)
 	if err == nil {
 		err = runSession(sessionCtx, mac, opts, control)
 	}

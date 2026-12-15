@@ -1,8 +1,13 @@
 package auth
 
 import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -78,5 +83,35 @@ func TestClearKeepsOtherEntries(t *testing.T) {
 	raw, _ := os.ReadFile(p)
 	if m, err := loadFile(p); err != nil || len(m) != 1 || m["other"] == nil {
 		t.Fatalf("after Clear: %s %v", raw, err)
+	}
+}
+
+func TestDeviceLoginOpensVerificationURIWithoutCode(t *testing.T) {
+	writeAuth(t, "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cloud/cli-auth/device":
+			_, _ = io.WriteString(w, `{"device_code":"device","user_code":"ABCD","verification_uri":"https://example.com/verify","verification_uri_complete":"https://example.com/verify?code=ABCD"}`)
+		case "/cloud/cli-auth/token":
+			_, _ = io.WriteString(w, `{"api_key":"fixture"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("BROWSER_USE_CLOUD_API_URL", server.URL)
+	savedOpener := Opener
+	t.Cleanup(func() { Opener = savedOpener })
+	var opened string
+	Opener = func(uri string) error {
+		opened = uri
+		return nil
+	}
+	var out bytes.Buffer
+	if err := DeviceLogin(true, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if opened != "https://example.com/verify" || !strings.Contains(out.String(), "Code: ABCD") {
+		t.Fatalf("opened %q; output %q", opened, out.String())
 	}
 }

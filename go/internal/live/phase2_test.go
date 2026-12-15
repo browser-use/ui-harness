@@ -22,10 +22,15 @@ func (fn testBackend) Call(ctx context.Context, tool string, args any) (*mcp.Cal
 	return fn(ctx, tool, args)
 }
 
+func (testBackend) HasTool(context.Context, string) (bool, error) { return true, nil }
+
 func TestLocalStopDuringRelaySetup(t *testing.T) {
 	connected := make(chan struct{})
 	finished := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(livewire.VoiceHeader) != "1" || r.Header.Get(livewire.HighlightHeader) != "1" {
+			t.Error("live did not advertise voice and highlight")
+		}
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
@@ -37,7 +42,7 @@ func TestLocalStopDuringRelaySetup(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	mac := testBackend(func(_ context.Context, name string, _ any) (*mcp.CallToolResult, error) {
+	backend := testBackend(func(_ context.Context, name string, args any) (*mcp.CallToolResult, error) {
 		switch name {
 		case "live_poll":
 			select {
@@ -49,14 +54,25 @@ func TestLocalStopDuringRelaySetup(t *testing.T) {
 		case "live_finish":
 			close(finished)
 		case "live_start":
+			if flags := args.(map[string]any); flags["mic"] != true || flags["voice"] != true {
+				t.Errorf("live_start options: %v", flags)
+			}
 		default:
 			t.Errorf("unexpected Mac Tools call %q", name)
 		}
 		return &mcp.CallToolResult{}, nil
 	})
-	opts := options{control: true, url: "ws" + strings.TrimPrefix(server.URL, "http")}
-	if err := run(ctx, mac, opts); err != nil || ctx.Err() != nil {
+	mac, err := newDesktop(ctx, backend, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := options{mic: true, voice: true, url: "ws" + strings.TrimPrefix(server.URL, "http")}
+	var stderr bytes.Buffer
+	if err := run(ctx, mac, opts, &stderr); err != nil || ctx.Err() != nil {
 		t.Fatalf("local Stop did not end setup cleanly: %v (%v)", err, ctx.Err())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected notice: %s", stderr.String())
 	}
 	select {
 	case <-finished:
@@ -141,7 +157,7 @@ func TestBargeInDiscardsQueuedAndStaleAudio(t *testing.T) {
 }
 
 func TestHighlightMapsFramePixels(t *testing.T) {
-	mac := testBackend(func(_ context.Context, name string, args any) (*mcp.CallToolResult, error) {
+	backend := testBackend(func(_ context.Context, name string, args any) (*mcp.CallToolResult, error) {
 		if name != "live_highlight" {
 			t.Fatalf("unexpected tool %q", name)
 		}
@@ -151,13 +167,17 @@ func TestHighlightMapsFramePixels(t *testing.T) {
 		}
 		return &mcp.CallToolResult{}, nil
 	})
+	mac, err := newDesktop(t.Context(), backend, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	screen := geometry{X: 12, Y: 8, Width: 800, Height: 400, pixelsX: 1600, pixelsY: 800}
 	call := livewire.Call{Name: "draw_highlight", Args: json.RawMessage(`{"x":200,"y":100,"w":400,"h":200,"label":"Control"}`)}
-	if out, err := execute(t.Context(), mac, screen, nil, call); err != nil || !out.OK {
+	if out, err := mac.execute(t.Context(), screen, nil, call); err != nil || !out.OK {
 		t.Fatalf("highlight: %+v, %v", out, err)
 	}
 	call.Args = json.RawMessage(`{"x":1500,"y":100,"w":200,"h":200,"label":"offscreen"}`)
-	if _, err := execute(t.Context(), mac, screen, nil, call); err == nil {
+	if _, err := mac.execute(t.Context(), screen, nil, call); err == nil {
 		t.Fatal("allowed highlight extending outside the frame")
 	}
 }

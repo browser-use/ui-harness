@@ -1,6 +1,28 @@
 #!/bin/sh
 set -eu
 
+unlock_signing_keychain() (
+    set +a +x
+    unset unlock_command
+    # security -i accepts double-quoted fields with backslash escapes.
+    unlock_command=$(/usr/bin/perl -e '
+        my ($keychain) = @ARGV;
+        my $password = do { local $/; <STDIN> // "" };
+        $password =~ s/\n+\z//;
+        for ($password, $keychain) {
+            exit 1 if /[\n\0]/;
+            s/([\\"])/\\$1/g;
+        }
+        my $command = qq{unlock-keychain -p "$password" "$keychain"};
+        exit 1 if length($command) > 4094;
+        print $command;
+    ' "$1" < "$2") || {
+        echo "Could not read a single-line signing keychain password" >&2
+        exit 1
+    }
+    printf '%s\n' "$unlock_command" | /usr/bin/security -i
+)
+
 bundle_id=${MAC_TOOLS_BUNDLE_ID:-local.ui-harness.mac-tools}
 case $bundle_id in
     *[!a-zA-Z0-9.-]*) echo "Invalid MAC_TOOLS_BUNDLE_ID" >&2; exit 1 ;;
@@ -50,7 +72,7 @@ else
     keychain="$HOME/Library/Keychains/ui-harness-mac-tools-signing.keychain-db"
     if [ -f "$keychain" ]; then
         identity=$(cat "$signing/certificate-sha1")
-        /usr/bin/security unlock-keychain -p "$(cat "$signing/keychain-password")" "$keychain"
+        unlock_signing_keychain "$keychain" "$signing/keychain-password"
         trap '/usr/bin/security lock-keychain "$keychain" >/dev/null 2>&1 || :' EXIT
         if [ -z "$requirement" ]; then
             set -- --requirements "$signing/requirements"

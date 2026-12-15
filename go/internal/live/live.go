@@ -21,7 +21,6 @@ type options struct {
 	speech           []utterance
 	timeline         io.Writer
 	browser          []string
-	control          bool
 	mic, voice       bool
 }
 
@@ -63,7 +62,7 @@ type work struct {
 }
 
 type session struct {
-	mac       backend
+	mac       *desktop
 	control   *controls
 	voice     *voiceOutput
 	browser   []string
@@ -77,7 +76,7 @@ type session struct {
 	calls     map[string]context.CancelFunc
 }
 
-func runSession(ctx context.Context, mac backend, opts options, control *controls) error {
+func runSession(ctx context.Context, mac *desktop, opts options, control *controls) error {
 	header := http.Header{"Authorization": {"Bearer " + opts.token}}
 	if len(opts.browser) != 0 {
 		header.Set(livewire.BrowserHeader, "1")
@@ -167,7 +166,7 @@ func (s *session) send(ctx context.Context, msg livewire.Message) error {
 
 func (s *session) frame(ctx context.Context) error {
 	started := time.Now()
-	data, screen, err := capture(ctx, s.mac)
+	data, screen, err := s.mac.capture(ctx)
 	if err != nil {
 		return err
 	}
@@ -332,7 +331,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 			}
 		}
 		start := time.Now()
-		out, err := execute(task.ctx, s.mac, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
+		out, err := s.mac.execute(task.ctx, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
 		completion = time.Now()
 		if s.control != nil {
 			if idleErr := s.control.acting(ctx, false); idleErr != nil {
