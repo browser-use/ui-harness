@@ -21,6 +21,7 @@ if [ "$#" -ne 1 ] || ! [ "$limit" -gt 0 ] 2>/dev/null; then
     exit 2
 fi
 [ "$(uname -s)" = Darwin ] || { echo "The live demo requires macOS." >&2; exit 1; }
+command -v ffmpeg >/dev/null 2>&1 || { echo "Install FFmpeg to record the masked live frames." >&2; exit 1; }
 # Use the installed helper as configured. See docs/live.md for optional builds.
 : "${BH_COMPUTER_USE_COMMAND:?Set BH_COMPUTER_USE_COMMAND to the signed Mac Tools app}"
 chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -55,39 +56,26 @@ if [ -n "${UIH_PROXY_TOKEN_FILE:-}" ]; then
     export UIH_PROXY_TOKEN_FILE
 fi
 
-osascript - "$HOME/Desktop/fish.html" >/dev/null <<'APPLESCRIPT'
-on run argv
-    set fishPath to item 1 of argv
-    if application "TextEdit" is not running then return
-    with timeout of 15 seconds
-        tell application "TextEdit"
-            set changedDocuments to every document whose modified is true
-            repeat with changedDocument in changedDocuments
-                considering case
-                    if path of changedDocument is not fishPath then
-                        error "TextEdit has unsaved changes in another document. Save or close it before running the demo."
-                    end if
-                end considering
-            end repeat
-            repeat with changedDocument in changedDocuments
-                close changedDocument saving no
-            end repeat
-            quit
-        end tell
-    end timeout
-    repeat 40 times
-        if application "TextEdit" is not running then return
-        delay 0.25
-    end repeat
-    error "TextEdit did not quit. Resolve any save or quit prompts."
-end run
-APPLESCRIPT
+/usr/bin/osascript -l JavaScript >/dev/null <<'JXA'
+ObjC.import('AppKit');
+const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.TextEdit');
+for (let i = 0; i < apps.count; i++) {
+    apps.objectAtIndex(i).terminate;
+}
+const deadline = Date.now() + 10000;
+for (;;) {
+    let running = false;
+    for (let i = 0; i < apps.count; i++) {
+        if (!apps.objectAtIndex(i).isTerminated) running = true;
+    }
+    if (!running) break;
+    if (Date.now() >= deadline) {
+        throw new Error('TextEdit did not quit within 10 seconds. Save or close any unsaved documents, then rerun the demo.');
+    }
+    $.NSThread.sleepForTimeInterval(0.25);
+}
+JXA
 rm -f "$HOME/Desktop/fish.html"
-osascript >/dev/null <<'APPLESCRIPT'
-with timeout of 15 seconds
-    tell application "System Events" to set visible of every process whose name is not "Finder" to false
-end timeout
-APPLESCRIPT
 
 relay_pid=
 demo_pid=
@@ -137,6 +125,20 @@ set -- "$chrome" "--user-data-dir=$out/chrome-profile" --no-first-run \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=0
 "$@" about:blank >"$out/chrome.log" 2>&1 &
 chrome_pid=$!
+/usr/bin/osascript -l JavaScript - "$chrome_pid" >/dev/null <<'JXA'
+ObjC.import('AppKit');
+function run(argv) {
+    const chromePID = Number(argv[0]);
+    const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+    for (let i = 0; i < apps.count; i++) {
+        const app = apps.objectAtIndex(i);
+        if (app.activationPolicy === 0 && app.processIdentifier !== chromePID &&
+            ObjC.unwrap(app.bundleIdentifier) !== 'com.apple.finder') {
+            app.hide;
+        }
+    }
+}
+JXA
 attempts=0
 until [ -s "$out/chrome-profile/DevToolsActivePort" ]; do
     attempts=$((attempts + 1))
@@ -148,12 +150,13 @@ until [ -s "$out/chrome-profile/DevToolsActivePort" ]; do
 done
 read -r chrome_port < "$out/chrome-profile/DevToolsActivePort"
 UIH_LIVE_BROWSER=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")
-export UIH_LIVE_BROWSER
+UIH_LIVE_BROWSER_PID=$chrome_pid
+export UIH_LIVE_BROWSER UIH_LIVE_BROWSER_PID
 
 python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$root/ui-harness" live \
     --speak "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome." \
     --speak-at 12 "Make the background ocean blue and add three fish with names." \
-    --timeline "$out/timeline.jsonl" &
+    --timeline "$out/timeline.jsonl" --frame-stream &
 demo_pid=$!
 status=0
 wait "$demo_pid" || status=$?

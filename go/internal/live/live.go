@@ -18,8 +18,9 @@ type options struct {
 	url, token, proxyToken, text string
 	fps                          float64
 	speech                       []utterance
-	timeline                     io.Writer
+	timeline, frameStream        io.Writer
 	browser                      []string
+	chromePID                    int32
 	mic, voice                   bool
 }
 
@@ -61,18 +62,19 @@ type work struct {
 }
 
 type session struct {
-	mac       *desktop
-	control   *controls
-	voice     *voiceOutput
-	browser   []string
-	conn      *websocket.Conn
-	timeline  *timeline
-	frames    sync.Mutex
-	screen    geometry
-	captured  time.Time
-	refreshed chan struct{}
-	pending   sync.Mutex
-	calls     map[string]context.CancelFunc
+	mac         *desktop
+	control     *controls
+	voice       *voiceOutput
+	browser     []string
+	conn        *websocket.Conn
+	frameStream io.Writer
+	timeline    *timeline
+	frames      sync.Mutex
+	screen      geometry
+	captured    time.Time
+	refreshed   chan struct{}
+	pending     sync.Mutex
+	calls       map[string]context.CancelFunc
 }
 
 func runSession(ctx context.Context, mac *desktop, opts options, control *controls) error {
@@ -96,7 +98,8 @@ func runSession(ctx context.Context, mac *desktop, opts options, control *contro
 	}
 	s := &session{
 		mac: mac, control: control, browser: opts.browser, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
-		timeline: &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), tokens: []string{opts.token, opts.proxyToken}},
+		frameStream: opts.frameStream,
+		timeline:    &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), tokens: []string{opts.token, opts.proxyToken}},
 	}
 	if opts.voice {
 		s.voice = &voiceOutput{mac: mac}
@@ -177,6 +180,11 @@ func (s *session) frame(ctx context.Context) error {
 	s.screen, s.captured = screen, started
 	close(s.refreshed)
 	s.refreshed = make(chan struct{})
+	if s.frameStream != nil {
+		if _, err := s.frameStream.Write(data); err != nil {
+			return errors.New("cannot write the shared frame stream")
+		}
+	}
 	return nil
 }
 

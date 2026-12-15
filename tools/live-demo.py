@@ -1,4 +1,4 @@
-"""Record and check the fish demo with macOS tools and the Python standard library."""
+"""Record the shared frames with FFmpeg and check the fish demo."""
 
 import colorsys
 from html.parser import HTMLParser
@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -75,14 +74,10 @@ def interrupted(_signum, _frame):
 
 def run(out, limit, chrome_port, command):
     screen = out / "screen.mov"
-    if shutil.which("ffmpeg"):
-        recorder = [
-            "ffmpeg", "-nostdin", "-loglevel", "warning", "-f", "avfoundation",
-            "-framerate", "15", "-capture_cursor", "1", "-i", "Capture screen 0:none",
-            "-c:v", "h264_videotoolbox", "-pix_fmt", "yuv420p", str(screen),
-        ]
-    else:
-        recorder = ["screencapture", "-x", "-D", "1", "-v", "-V", str(limit + 5), str(screen)]
+    recorder = [
+        "ffmpeg", "-nostdin", "-loglevel", "warning", "-n", "-f", "image2pipe",
+        "-framerate", "1", "-c:v", "mjpeg", "-i", "pipe:0", "-c:v", "copy", str(screen),
+    ]
     # An asynchronous POSIX shell command may inherit SIGINT ignored.
     signal.signal(signal.SIGINT, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
@@ -90,21 +85,17 @@ def run(out, limit, chrome_port, command):
         def record(event, **fields):
             print(json.dumps({"event": event, "unix_ms": epoch_ms(), **fields}), file=observations)
 
-        recording = subprocess.Popen(recorder, stdout=log, stderr=log, start_new_session=True)
+        recording = subprocess.Popen(recorder, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
         live = None
         try:
-            time.sleep(0.5)
-            if recording.poll() is not None:
-                raise RuntimeError("Screen recorder exited during startup. See recording.log.")
             start = time.monotonic()
             record("live_start")
-            live = subprocess.Popen(command, start_new_session=True)
+            live = subprocess.Popen(command, stdout=recording.stdin, start_new_session=True)
+            recording.stdin.close()
             deadline = start + limit
             previous_save = None
             opened = False
             while True:
-                if recording.poll() is not None:
-                    raise RuntimeError("Screen recorder stopped before the live command. See recording.log.")
                 try:
                     info = fish_path().stat()
                 except FileNotFoundError:
@@ -134,11 +125,15 @@ def run(out, limit, chrome_port, command):
             if live is not None:
                 record("live_end", elapsed_ms=round((time.monotonic() - start) * 1000))
                 stop_process(live)
-            stop_process(recording, signal.SIGINT, grace=10)
+            recording.stdin.close()
+            try:
+                recording.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                stop_process(recording)
         # The launcher shuts down this Chrome instance after we return.
         url, error = chrome_url(chrome_port)
         (out / "chrome-tab.json").write_text(json.dumps({"url": url, "error": error}) + "\n", encoding="utf-8")
-        if (not screen.is_file() or not screen.stat().st_size) and result == 0:
+        if result == 0 and (recording.returncode != 0 or not screen.is_file() or not screen.stat().st_size):
             raise RuntimeError("Screen recorder produced no video. See recording.log.")
         return result if result >= 0 else 128 - result
 

@@ -16,6 +16,9 @@ type controls struct {
 }
 
 func run(ctx context.Context, mac *desktop, opts options, stderr io.Writer) error {
+	if err := mac.prepareWindows(ctx); err != nil {
+		return err
+	}
 	if !mac.liveControls {
 		_, _ = fmt.Fprintln(stderr, "Mac Tools is missing live session tools. Running without live controls, microphone input, voice playback, and highlights. Use --text, --speak, or --speak-at for input.")
 		opts.mic, opts.voice = false, false

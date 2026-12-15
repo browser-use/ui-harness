@@ -80,11 +80,13 @@ func TestLegacyMacTools(t *testing.T) {
 	ctx := t.Context()
 	sizeQueries := 0
 	mac, err := newDesktop(ctx, backend, func(_ context.Context, script string) ([]byte, error) {
-		switch script {
-		case displaySize:
+		switch {
+		case strings.HasSuffix(script, onScreenWindows):
+			return []byte("[]"), nil
+		case script == displaySize:
 			sizeQueries++
 			return []byte(`{"width_points":1440,"height_points":900}`), nil
-		case frontmostPID:
+		case script == frontmostPID:
 			return []byte("789\n"), nil
 		default:
 			return nil, fmt.Errorf("unexpected AppKit query")
@@ -166,7 +168,10 @@ func TestLiveLoop(t *testing.T) {
 	backend := &fakeMac{jpeg: frame.Bytes()}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	mac, err := newDesktop(ctx, backend, func(context.Context, string) ([]byte, error) {
+	mac, err := newDesktop(ctx, backend, func(_ context.Context, script string) ([]byte, error) {
+		if strings.HasSuffix(script, onScreenWindows) {
+			return []byte("[]"), nil
+		}
 		return nil, fmt.Errorf("unexpected AppKit query")
 	})
 	if err != nil {

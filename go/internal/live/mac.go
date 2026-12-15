@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"os/exec"
 	"time"
@@ -25,7 +26,8 @@ type desktop struct {
 	backend
 	screenTarget bool
 	liveControls bool
-	legacyBounds geometry // Read and populated by the frame capture worker.
+	privacy      windowPrivacy // Used by startup and then by the frame capture worker.
+	legacyBounds geometry      // Read and populated by the frame capture worker.
 	runJXA       func(context.Context, string) ([]byte, error)
 }
 
@@ -71,7 +73,17 @@ type geometry struct {
 
 func (mac *desktop) capture(ctx context.Context) ([]byte, geometry, error) {
 	var screen geometry
+	before, err := mac.windowMasks(ctx, false)
+	if err != nil {
+		return nil, screen, err
+	}
 	result, err := callMac(ctx, mac, "screenshot_screen", nil)
+	if err != nil {
+		return nil, screen, err
+	}
+	// Refresh even when the pre-capture sample came from the cache. Use both
+	// samples to cover banners arriving or disappearing around the capture.
+	after, err := mac.windowMasks(ctx, true)
 	if err != nil {
 		return nil, screen, err
 	}
@@ -79,7 +91,7 @@ func (mac *desktop) capture(ctx context.Context) ([]byte, geometry, error) {
 		return nil, screen, errors.New("invalid screenshot_screen metadata")
 	}
 	if screen.Width == 0 && screen.Height == 0 {
-		if mac.legacyBounds.Width == 0 {
+		if mac.legacyBounds.Width == 0 || len(before) != 0 || len(after) != 0 {
 			var bounds geometry
 			data, err := mac.runJXA(ctx, displaySize)
 			if err != nil || json.Unmarshal(data, &bounds) != nil || bounds.Width <= 0 || bounds.Height <= 0 {
@@ -99,19 +111,33 @@ func (mac *desktop) capture(ctx context.Context) ([]byte, geometry, error) {
 				return nil, screen, errors.New("invalid desktop JPEG")
 			}
 			screen.pixelsX, screen.pixelsY = config.Width, config.Height
-			if config.Width <= 1280 {
+			if config.Width <= 1280 && len(before) == 0 && len(after) == 0 {
 				return data.Data, screen, nil
 			}
 			source, err := jpeg.Decode(bytes.NewReader(data.Data))
 			if err != nil {
 				return nil, screen, errors.New("invalid desktop JPEG")
 			}
-			screen.pixelsX = 1280
-			screen.pixelsY = max(1, config.Height*1280/config.Width)
-			scaled := image.NewRGBA(image.Rect(0, 0, screen.pixelsX, screen.pixelsY))
-			draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), source, source.Bounds(), draw.Src, nil)
+			if len(before) != 0 || len(after) != 0 {
+				masked := image.NewRGBA(source.Bounds())
+				draw.Draw(masked, masked.Bounds(), source, source.Bounds().Min, draw.Src)
+				for _, windows := range [][]geometry{before, after} {
+					for _, window := range windows {
+						rect := maskRect(window, screen, masked.Bounds())
+						draw.Draw(masked, rect, image.NewUniform(color.Black), image.Point{}, draw.Src)
+					}
+				}
+				source = masked
+			}
+			if config.Width > 1280 {
+				screen.pixelsX = 1280
+				screen.pixelsY = max(1, config.Height*1280/config.Width)
+				scaled := image.NewRGBA(image.Rect(0, 0, screen.pixelsX, screen.pixelsY))
+				draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), source, source.Bounds(), draw.Src, nil)
+				source = scaled
+			}
 			var jpegData bytes.Buffer
-			if err := jpeg.Encode(&jpegData, scaled, &jpeg.Options{Quality: 80}); err != nil {
+			if err := jpeg.Encode(&jpegData, source, &jpeg.Options{Quality: 80}); err != nil {
 				return nil, screen, err
 			}
 			return jpegData.Bytes(), screen, nil

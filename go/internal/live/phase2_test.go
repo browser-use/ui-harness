@@ -62,7 +62,12 @@ func TestLocalStopDuringRelaySetup(t *testing.T) {
 		}
 		return &mcp.CallToolResult{}, nil
 	})
-	mac, err := newDesktop(ctx, backend, nil)
+	mac, err := newDesktop(ctx, backend, func(_ context.Context, script string) ([]byte, error) {
+		if !strings.HasSuffix(script, onScreenWindows) {
+			t.Fatalf("unexpected AppKit query: %s", script)
+		}
+		return []byte("[]"), nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

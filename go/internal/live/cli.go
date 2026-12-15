@@ -73,6 +73,7 @@ func parse(args []string) (options, string, error) {
 	initial := flags.String("speak", "", "synthesize and stream an initial request")
 	flags.BoolVar(&opts.mic, "mic", false, "stream the default microphone")
 	flags.BoolVar(&opts.voice, "voice", false, "play spoken model replies")
+	frameStream := flags.Bool("frame-stream", false, "write the shared JPEG frames to stdout (requires --timeline)")
 	flags.StringVar(&opts.text, "text", "", "send a typed initial request")
 	flags.Float64Var(&opts.fps, "fps", 1, "screen frames per second, at most 1")
 	path := flags.String("timeline", "", "write JSONL timeline to this file (default stdout)")
@@ -94,6 +95,12 @@ func parse(args []string) (options, string, error) {
 	}
 	if flags.NArg() != 0 || (opts.text != "" && *initial != "") {
 		return opts, "", errors.New("use --speak or --text for the initial request")
+	}
+	if *frameStream {
+		if *path == "" {
+			return opts, "", errors.New("--frame-stream requires --timeline")
+		}
+		opts.frameStream = os.Stdout
 	}
 	if *initial != "" {
 		opts.speech = append([]utterance{{text: *initial}}, opts.speech...)
@@ -117,6 +124,13 @@ func parse(args []string) (options, string, error) {
 			!filepath.IsAbs(opts.browser[0]) {
 			return opts, "", errors.New("UIH_LIVE_BROWSER must be a JSON argument array with an absolute executable path")
 		}
+	}
+	if pid := os.Getenv("UIH_LIVE_BROWSER_PID"); pid != "" {
+		value, err := strconv.ParseInt(pid, 10, 32)
+		if err != nil || value <= 0 || len(opts.browser) == 0 {
+			return opts, "", errors.New("UIH_LIVE_BROWSER_PID requires a positive Chrome PID and UIH_LIVE_BROWSER")
+		}
+		opts.chromePID = int32(value)
 	}
 	opts.url, err = endpoint(*relay)
 	return opts, *path, err
@@ -178,6 +192,11 @@ func start(ctx context.Context, opts options, path, computerCommand string) erro
 	cancel()
 	if err != nil {
 		return err
+	}
+	mac.privacy.chromePID = opts.chromePID
+	mac.privacy.helperPath = filepath.Clean(computerCommand)
+	if strings.HasSuffix(mac.privacy.helperPath, ".app") {
+		mac.privacy.helperPath = filepath.Join(mac.privacy.helperPath, "Contents", "MacOS", "ui-harness-mac-tools")
 	}
 	opts.timeline = os.Stdout
 	if path != "" {
