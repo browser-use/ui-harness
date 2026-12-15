@@ -45,6 +45,11 @@ func CLI(args []string) int {
 	model := flags.String("model", DefaultModel, "model for the live session")
 	effort := flags.String("reasoning-effort", "low", "reasoning effort for gpt-6.1-terra")
 	scheduling := flags.String("scheduling", "", "test non-blocking results with INTERRUPT or WHEN_IDLE")
+	defaultUsage := flags.Usage
+	flags.Usage = func() {
+		defaultUsage()
+		_, _ = fmt.Fprintf(flags.Output(), "providers: gemini-live %s openai-realtime\n", terraModel)
+	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
 	} else if err != nil || flags.NArg() != 0 {
@@ -63,6 +68,8 @@ func CLI(args []string) int {
 	configure := config.configureModel
 	if config.Model == terraModel {
 		configure = config.configureTerra
+	} else if isOpenAIRealtimeModel(config.Model) {
+		configure = config.configureOpenAIRealtime
 	} else if err := config.configureGemini(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -164,7 +171,7 @@ type eventLog struct {
 func (l *eventLog) event(kind string, size int, calls []livewire.Call, results ...livewire.Result) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	fields := object{"event": kind, "bytes": size, "elapsed_ms": time.Since(l.start).Milliseconds()}
+	fields := object{"event": l.secrets.Replace(kind), "bytes": size, "elapsed_ms": time.Since(l.start).Milliseconds()}
 	if len(calls) != 0 {
 		tools := make([]object, 0, len(calls))
 		for _, call := range calls {
@@ -234,6 +241,9 @@ func session(ctx context.Context, mac *websocket.Conn, config Config, features c
 
 	if config.Model == terraModel {
 		return terraSession(ctx, mac, config, features, events)
+	}
+	if isOpenAIRealtimeModel(config.Model) {
+		return openAIRealtimeSession(ctx, mac, config, features, events)
 	}
 	model, err := dialGemini(ctx, config, features)
 	if err != nil {

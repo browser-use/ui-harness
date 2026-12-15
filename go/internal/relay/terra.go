@@ -286,11 +286,17 @@ func terraSession(ctx context.Context, mac *websocket.Conn, config Config, featu
 	}()
 	go func() {
 		defer close(readerDone)
-		readErr <- readTerraClient(ctx, mac, messages, events)
+		readErr <- readClientMessages(ctx, mac, messages, events)
 	}()
 
-	api := newTerraAPI(config, features)
 	var input terraInput
+	_, sessionErr = newTerraAPI(config, features).drive(ctx, mac, events, messages, readErr, &input, false)
+	return sessionErr
+}
+
+// drive runs the Responses tool loop. A delegated task returns its first final
+// reply to the caller so that the voice session stays open.
+func (api terraAPI) drive(ctx context.Context, mac *websocket.Conn, events *eventLog, messages <-chan livewire.Message, readErr <-chan error, input *terraInput, singleTask bool) (string, error) {
 	var previousID string
 	var pending <-chan terraReply
 	for {
@@ -301,21 +307,36 @@ func terraSession(ctx context.Context, mac *websocket.Conn, config Config, featu
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", ctx.Err()
 		case err := <-readErr:
-			return err
+			return "", err
 		case msg := <-messages:
+			if singleTask && msg.Type == "activity_end" {
+				// The outer voice session owns speech. A transcript here
+				// must never become another desktop task.
+				input.speaking = false
+				continue
+			}
+			if singleTask && msg.Type == "text" {
+				continue
+			}
 			if err := input.receive(msg); err != nil {
-				return err
+				return "", err
 			}
 		case reply := <-pending:
 			pending = nil
 			if reply.err != nil {
 				events.event("model_error", 0, nil)
-				return reply.err
+				return "", reply.err
 			}
 			previousID = reply.id
 			if len(reply.calls) == 0 {
+				if singleTask {
+					if input.doneSummary != "" {
+						return input.doneSummary, nil
+					}
+					return reply.text, nil
+				}
 				events.event("model_turn_complete", 0, nil)
 				msg := livewire.Message{Type: "model_turn_complete", Text: reply.text}
 				if len(input.utterances) == 0 && !input.speaking {
@@ -323,10 +344,10 @@ func terraSession(ctx context.Context, mac *websocket.Conn, config Config, featu
 				}
 				input.doneSummary = ""
 				if err := livewire.Write(ctx, mac, msg); err != nil {
-					return err
+					return "", err
 				}
 				if msg.Summary != "" {
-					return nil
+					return "", nil
 				}
 				continue
 			}
@@ -339,13 +360,13 @@ func terraSession(ctx context.Context, mac *websocket.Conn, config Config, featu
 			}
 			events.event("tool_calls", size, reply.calls)
 			if err := livewire.Write(ctx, mac, livewire.Message{Type: "tool_calls", Calls: reply.calls, DeferDone: true}); err != nil {
-				return err
+				return "", err
 			}
 		}
 	}
 }
 
-func readTerraClient(ctx context.Context, mac *websocket.Conn, messages chan<- livewire.Message, events *eventLog) error {
+func readClientMessages(ctx context.Context, mac *websocket.Conn, messages chan<- livewire.Message, events *eventLog) error {
 	for {
 		_, raw, err := mac.Read(ctx)
 		if err != nil {

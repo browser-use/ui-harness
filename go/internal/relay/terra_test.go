@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -221,6 +222,28 @@ func TestTerraResponseError(t *testing.T) {
 	}
 	if err := wsjson.Read(ctx, client, &msg); err != nil || msg.Type != "error" || msg.Text != "Responses API HTTP 429" {
 		t.Fatalf("want sanitized HTTP error, got %+v (%v)", msg, err)
+	}
+}
+
+func TestDelegatedTerraReturnsItsReply(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !strings.Contains(string(body), `"text":"Read the title"`) ||
+			!strings.Contains(string(body), "data:image/jpeg;base64,c2NyZWVu") {
+			http.Error(w, "incorrect delegated input", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"reply","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"The title is Notes."}]}]}`))
+	}))
+	defer provider.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	api := newTerraAPI(Config{ModelBase: provider.URL}, clientFeatures{})
+	input := terraInput{frame: []byte("screen"), frames: 1, utterances: []string{"Read the title"}}
+	events := &eventLog{enc: json.NewEncoder(io.Discard), start: time.Now(), secrets: strings.NewReplacer()}
+	summary, err := api.drive(ctx, nil, events, nil, nil, &input, true)
+	if err != nil || summary != "The title is Notes." {
+		t.Fatalf("delegated Terra reply = %q, err = %v", summary, err)
 	}
 }
 
