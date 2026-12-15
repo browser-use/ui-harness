@@ -10,9 +10,9 @@ The relay serves `GET /healthz` and accepts one authenticated WebSocket at `/v1/
 
 To run the relay directly on the Mac, store the Gemini API key in a regular file with mode `0600` and export `UIH_MODEL_KEY_FILE` with its path. This mode uses `wss://generativelanguage.googleapis.com` by default. If you set `UIH_MODEL_BASE` explicitly in direct mode, use that URL. The relay sends the key in the `x-goog-api-key` handshake header.
 
-On the Mac, build and sign the current Mac Tools app with `desktop/macos/build.sh`. Grant it Accessibility and Screen Recording in the logged-in desktop session. Set `BH_COMPUTER_USE_COMMAND` to the absolute path of `UI Harness Mac Tools.app`. Set `UIH_RELAY_TOKEN` to the same shared secret and `UIH_RELAY_URL` to the relay's HTTPS URL.
+On the Mac, set `BH_COMPUTER_USE_COMMAND` to the absolute path of the installed Mac Tools app that has Accessibility and Screen Recording access in the logged-in desktop session. Live mode supports the main-branch app and reads display size and the frontmost app from AppKit when the helper lacks those capabilities. Set `UIH_RELAY_TOKEN` to the same shared secret and `UIH_RELAY_URL` to the relay's HTTPS URL.
 
-To reuse the installed Mac Tools app's macOS privacy grants, build with its bundle ID and designated requirement. For example, on the Mini use the actual path to its installed app.
+If you choose to build a helper, run `desktop/macos/build.sh` separately and set `BH_COMPUTER_USE_COMMAND` to the resulting app. To reuse an installed app's macOS privacy grants, build with its bundle ID and designated requirement. For example, on the Mini use the actual path to its installed app.
 
 ```sh
 MAC_TOOLS_BUNDLE_ID=local.codex.mac-tools \
@@ -34,7 +34,7 @@ The timeline records request endings, the first model call, tool latencies, and 
 
 ## Fish demo on the Mac
 
-Run from a checkout in the logged-in desktop session with Python 3, Google Chrome in `/Applications`, and the signed Mac Tools app configured as above. Give the terminal Screen Recording access and allow it to control TextEdit and System Events when macOS asks. Set `UIH_MODEL_KEY_FILE` for a direct connection or configure the integration as above. Before recording, the demo checks for unsaved TextEdit documents other than `~/Desktop/fish.html` and stops if it finds any. It then quits TextEdit, deletes `~/Desktop/fish.html`, and hides other apps except Finder.
+Run from a checkout in the logged-in desktop session with Python 3 and Google Chrome in `/Applications`. The demo uses `BH_COMPUTER_USE_COMMAND` as supplied, with the optional Mac Tools build run separately. Give the terminal Screen Recording access and allow it to control TextEdit and System Events when macOS asks. Set `UIH_MODEL_KEY_FILE` for a direct connection or configure the integration as above. Before recording, the demo checks for unsaved TextEdit documents other than `~/Desktop/fish.html` and stops if it finds any. It then quits TextEdit, deletes `~/Desktop/fish.html`, and hides other apps except Finder.
 
 ```sh
 tools/live-demo.sh --timeout 180 ~/fish-demo

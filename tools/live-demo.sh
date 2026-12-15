@@ -21,6 +21,7 @@ if [ "$#" -ne 1 ] || ! [ "$limit" -gt 0 ] 2>/dev/null; then
     exit 2
 fi
 [ "$(uname -s)" = Darwin ] || { echo "The live demo requires macOS." >&2; exit 1; }
+# Use the installed helper as configured. See docs/live.md for optional builds.
 : "${BH_COMPUTER_USE_COMMAND:?Set BH_COMPUTER_USE_COMMAND to the signed Mac Tools app}"
 chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 [ -x "$chrome" ] || { echo "Install Google Chrome in /Applications." >&2; exit 1; }

@@ -61,7 +61,7 @@ type work struct {
 }
 
 type session struct {
-	mac       backend
+	mac       *desktop
 	browser   []string
 	conn      *websocket.Conn
 	timeline  *timeline
@@ -73,7 +73,7 @@ type session struct {
 	calls     map[string]context.CancelFunc
 }
 
-func run(ctx context.Context, mac backend, opts options) error {
+func run(ctx context.Context, mac *desktop, opts options) error {
 	header := http.Header{"Authorization": {"Bearer " + opts.token}}
 	if len(opts.browser) != 0 {
 		header.Set(livewire.BrowserHeader, "1")
@@ -151,7 +151,7 @@ func (s *session) send(ctx context.Context, msg livewire.Message) error {
 
 func (s *session) frame(ctx context.Context) error {
 	started := time.Now()
-	data, screen, err := capture(ctx, s.mac)
+	data, screen, err := s.mac.capture(ctx)
 	if err != nil {
 		return err
 	}
@@ -290,7 +290,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 		s.frames.Lock()
 		screen := s.screen
 		s.frames.Unlock()
-		out, err := execute(task.ctx, s.mac, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
+		out, err := s.mac.execute(task.ctx, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
 		completion = time.Now()
 		if err != nil {
 			out.Error = redact(err.Error(), s.timeline.token)

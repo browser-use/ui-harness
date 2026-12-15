@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"os/exec"
 	"time"
 
 	"github.com/browser-use/ui-harness/go/internal/livewire"
@@ -17,7 +18,36 @@ import (
 
 type backend interface {
 	Call(context.Context, string, any) (*mcp.CallToolResult, error)
+	HasTool(context.Context, string) (bool, error)
 }
+
+type desktop struct {
+	backend
+	screenTarget bool
+	legacyBounds geometry // Read and populated by the frame capture worker.
+	runJXA       func(context.Context, string) ([]byte, error)
+}
+
+func newDesktop(ctx context.Context, mac backend, runJXA func(context.Context, string) ([]byte, error)) (*desktop, error) {
+	screenTarget, err := mac.HasTool(ctx, "screen_target")
+	if err != nil {
+		return nil, err
+	}
+	return &desktop{backend: mac, screenTarget: screenTarget, runJXA: runJXA}, nil
+}
+
+func osascript(ctx context.Context, script string) ([]byte, error) {
+	return exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).Output() //nolint:gosec // Fixed AppKit queries.
+}
+
+// NSScreen lists the display with the menu bar first. Its mainScreen can move
+// with keyboard focus, while the helper captures CGMainDisplayID at (0, 0).
+const displaySize = `ObjC.import('AppKit');
+const size = $.NSScreen.screens.objectAtIndex(0).frame.size;
+JSON.stringify({width_points: size.width, height_points: size.height});`
+
+const frontmostPID = `ObjC.import('AppKit');
+$.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;`
 
 type geometry struct {
 	X                float64 `json:"x_points"`
@@ -27,14 +57,28 @@ type geometry struct {
 	pixelsX, pixelsY int
 }
 
-func capture(ctx context.Context, mac backend) ([]byte, geometry, error) {
+func (mac *desktop) capture(ctx context.Context) ([]byte, geometry, error) {
 	var screen geometry
 	result, err := callMac(ctx, mac, "screenshot_screen", nil)
 	if err != nil {
 		return nil, screen, err
 	}
-	if err := structured(result, &screen); err != nil || screen.Width <= 0 || screen.Height <= 0 {
-		return nil, screen, errors.New("screenshot_screen did not return display bounds in points; rebuild Mac Tools")
+	if err := structured(result, &screen); err != nil {
+		return nil, screen, errors.New("invalid screenshot_screen metadata")
+	}
+	if screen.Width == 0 && screen.Height == 0 {
+		if mac.legacyBounds.Width == 0 {
+			var bounds geometry
+			data, err := mac.runJXA(ctx, displaySize)
+			if err != nil || json.Unmarshal(data, &bounds) != nil || bounds.Width <= 0 || bounds.Height <= 0 {
+				return nil, screen, errors.New("could not read the main display size in points from AppKit")
+			}
+			mac.legacyBounds = bounds
+		}
+		screen = mac.legacyBounds
+	}
+	if screen.Width <= 0 || screen.Height <= 0 {
+		return nil, screen, errors.New("invalid display bounds in screenshot_screen")
 	}
 	for _, content := range result.Content {
 		if data, ok := content.(*mcp.ImageContent); ok {
@@ -91,7 +135,27 @@ func structured(result *mcp.CallToolResult, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
-func target(ctx context.Context, mac backend, args map[string]any) (int32, error) {
+type point struct{ x, y float64 }
+
+func (mac *desktop) target(ctx context.Context, at *point) (int32, error) {
+	if !mac.screenTarget {
+		if at != nil {
+			pid, err := mac.windowAt(ctx, at.x, at.y)
+			if err != nil || pid != 0 {
+				return pid, err
+			}
+		}
+		var pid int32
+		data, err := mac.runJXA(ctx, frontmostPID)
+		if err != nil || json.Unmarshal(data, &pid) != nil || pid <= 0 {
+			return 0, errors.New("could not read the frontmost application PID from AppKit")
+		}
+		return pid, nil
+	}
+	var args map[string]any
+	if at != nil {
+		args = map[string]any{"x": at.x, "y": at.y}
+	}
 	result, err := callMac(ctx, mac, "screen_target", args)
 	if err != nil {
 		return 0, err
@@ -103,7 +167,38 @@ func target(ctx context.Context, mac backend, args map[string]any) (int32, error
 	return response.PID, nil
 }
 
-func execute(ctx context.Context, mac backend, screen geometry, browser []string, call livewire.Call) (livewire.Output, error) {
+func (mac *desktop) windowAt(ctx context.Context, x, y float64) (int32, error) {
+	const pageSize = 100
+	for offset := 0; ; offset += pageSize {
+		result, err := callMac(ctx, mac, "list_windows", map[string]any{
+			"offset": offset, "page_size": pageSize, "include_auxiliary": true,
+		})
+		if err != nil {
+			return 0, err
+		}
+		var page struct {
+			Windows []struct {
+				PID    int32
+				Bounds struct{ X, Y, Width, Height float64 }
+			}
+			Total int
+		}
+		if result.StructuredContent == nil || structured(result, &page) != nil {
+			return 0, errors.New("invalid list_windows response")
+		}
+		for _, window := range page.Windows {
+			b := window.Bounds
+			if window.PID > 0 && x >= b.X && y >= b.Y && x < b.X+b.Width && y < b.Y+b.Height {
+				return window.PID, nil
+			}
+		}
+		if offset+pageSize >= page.Total || len(page.Windows) == 0 {
+			return 0, nil
+		}
+	}
+}
+
+func (mac *desktop) execute(ctx context.Context, screen geometry, browser []string, call livewire.Call) (livewire.Output, error) {
 	var args struct {
 		Name, Text, Keys, Summary string
 		PathOrURL                 string `json:"path_or_url"`
@@ -122,7 +217,7 @@ func execute(ctx context.Context, mac backend, screen geometry, browser []string
 		err := openInBrowser(ctx, browser, args.PathOrURL)
 		return livewire.Output{OK: err == nil}, err
 	case "type_text", "press_keys":
-		pid, err := target(ctx, mac, nil)
+		pid, err := mac.target(ctx, nil)
 		if err != nil {
 			return livewire.Output{}, err
 		}
@@ -137,13 +232,13 @@ func execute(ctx context.Context, mac backend, screen geometry, browser []string
 			*args.X >= screen.pixelsX || *args.Y >= screen.pixelsY {
 			return livewire.Output{}, errors.New("coordinates must be within the latest frame")
 		}
-		mapped["x"] = screen.X + float64(*args.X)*screen.Width/float64(screen.pixelsX)
-		mapped["y"] = screen.Y + float64(*args.Y)*screen.Height/float64(screen.pixelsY)
-		pid, err := target(ctx, mac, mapped)
+		x := screen.X + float64(*args.X)*screen.Width/float64(screen.pixelsX)
+		y := screen.Y + float64(*args.Y)*screen.Height/float64(screen.pixelsY)
+		pid, err := mac.target(ctx, &point{x, y})
 		if err != nil {
 			return livewire.Output{}, err
 		}
-		mapped["pid"] = pid
+		mapped["x"], mapped["y"], mapped["pid"] = x, y, pid
 		native = call.Name
 		if native == "scroll" {
 			if args.DX == nil || args.DY == nil {

@@ -375,7 +375,9 @@ func DeviceLogin(open, jsonOut bool, out io.Writer) error {
 	if complete != "" {
 		openURI = complete
 	}
-	opened := open && Opener(openURI) == nil
+	// The complete URI can contain the user code. Open the base verification
+	// URI and let the user enter the code displayed below.
+	opened := open && Opener(verify) == nil
 	if jsonOut {
 		var vc any
 		if complete != "" {

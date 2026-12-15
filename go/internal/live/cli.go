@@ -142,12 +142,17 @@ func endpoint(base string) (string, error) {
 
 func start(ctx context.Context, opts options, path, computerCommand string) error {
 	setup, cancel := context.WithTimeout(ctx, 20*time.Second)
-	mac, err := computeruse.Connect(setup, computerCommand)
+	defer cancel()
+	backend, err := computeruse.Connect(setup, computerCommand)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = backend.Close() }()
+	mac, err := newDesktop(setup, backend, osascript)
 	cancel()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = mac.Close() }()
 	for i := range opts.speech {
 		pcm, err := speech(ctx, opts.speech[i].text)
 		if err != nil {
