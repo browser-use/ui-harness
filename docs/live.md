@@ -81,14 +81,18 @@ Set `UIH_NO_PRIVACY_MASK=1` or `NO_PRIVACY_MASK=1` to stream the main display un
 
 ## Fish demo on the Mac
 
-Run from a checkout as the account that owns the logged-in desktop session, with Python 3, FFmpeg, and Google Chrome in `/Applications`. For the Accessibility save action, build the current Mac Tools app with the installed app’s signing identity and set `BH_COMPUTER_USE_COMMAND` to the rebuilt app. It uses the Mac Tools Accessibility and Screen Recording grants. The demo quits TextEdit at setup and cleanup. It asks the app to quit normally, then uses AppKit to force it to quit if it is still running after three seconds. This discards unsaved changes. Setup stops if TextEdit is still running five seconds after the force-quit attempt.
+Run from a checkout as the account that owns the logged-in desktop session, with Python 3, FFmpeg, and Google Chrome in `/Applications`. Build the demo helper with `desktop/macos/build.sh` and set `BH_COMPUTER_USE_COMMAND` to the absolute path of the rebuilt `UI Harness Mac Tools.app`. The demo signs this helper in a dedicated local keychain and prints its designated requirement. Grant the signed helper Accessibility and Screen Recording on its first run. Subsequent rebuilds use the same local certificate and bundle ID to preserve those grants.
+
+The demo quits TextEdit at setup and cleanup. It asks the app to quit normally, then uses AppKit to force it to quit if it is still running after three seconds. This discards unsaved changes. Setup stops if TextEdit is still running five seconds after the force-quit attempt.
 
 The demo uses `launchctl asuser` to write and verify `com.apple.TextEdit` preferences in the Aqua session. It disables `RichText`, `RichTextWithGraphics`, and `AddExtensionToNewPlainTextFiles`, and sets `NSNavLastRootDirectory` and `NSNavLastCurrentDirectoryForOpen` to `~/Desktop`. Setup stops if any write cannot be verified or if `RichText` fails to read back as `0` after restarting `cfprefsd`. The launcher then deletes the previous `~/Desktop/fish.html` and starts TextEdit fresh. On exit the demo restores the prior preference values or deletes keys it added.
 
 ```sh
-UIH_MODEL=gpt-6.1-terra tools/live-demo.sh --timeout 300 ~/fish-demo
+tools/live-demo-terra.sh --timeout 300 ~/fish-demo
 tools/live-check.sh ~/fish-demo
 ```
+
+The Terra wrapper starts a keyless relay on `skydive.exe.xyz` and forwards its loopback port over SSH for the duration of the demo. If dispatch supplies a tunnel through Cyprus, set `UIH_RELAY_URL` and `UIH_RELAY_TOKEN` before running the wrapper.
 
 Run `PRIVACY_CHECK=1 tools/live-demo.sh` to print the privacy report before any demo setup.
 

@@ -5,7 +5,7 @@ usage() {
     printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] <output-directory>\n       [NO_PRIVACY_MASK=1] PRIVACY_CHECK=1 %s\n' "$0" "$0"
 }
 
-root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 if [ "${NO_PRIVACY_MASK:-0}" = 1 ]; then
     export UIH_NO_PRIVACY_MASK=1
 fi
@@ -30,8 +30,7 @@ if [ "$#" -ne 1 ] || ! [ "$limit" -gt 0 ] 2>/dev/null; then
 fi
 [ "$(uname -s)" = Darwin ] || { echo "The live demo requires macOS." >&2; exit 1; }
 command -v ffmpeg >/dev/null 2>&1 || { echo "Install FFmpeg to record the live frames." >&2; exit 1; }
-# Use the installed helper as configured. See docs/live.md for optional builds.
-: "${BH_COMPUTER_USE_COMMAND:?Set BH_COMPUTER_USE_COMMAND to the signed Mac Tools app}"
+: "${BH_COMPUTER_USE_COMMAND:?Set BH_COMPUTER_USE_COMMAND to the rebuilt UI Harness Mac Tools.app}"
 chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 [ -x "$chrome" ] || { echo "Install Google Chrome in /Applications." >&2; exit 1; }
 
@@ -41,7 +40,7 @@ case $1 in
 esac
 umask 077
 mkdir -p "$out"
-out=$(CDPATH= cd -- "$out" && pwd)
+out=$(CDPATH='' cd -- "$out" && pwd)
 for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json desktop-fish.log aqua-fish.log fish-readback.html; do
     if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
         printf 'Output already exists: %s\n' "$out/$name" >&2
@@ -73,6 +72,8 @@ fi
 aqua() {
     /bin/launchctl asuser "$gui_uid" "$@"
 }
+aqua "$root/desktop/macos/sign-live-demo.sh" "$BH_COMPUTER_USE_COMMAND"
+
 textedit_domain=com.apple.TextEdit
 textedit_defaults() {
     defaults_action=$1
@@ -131,7 +132,7 @@ set_textedit_pref() {
         esac
     else
         case $prior in
-            *'does not exist'*) prior_type=unset; prior= ;;
+            *'does not exist'*) prior_type='unset'; prior= ;;
             *) printf 'Could not read TextEdit preference %s\n%s\n' "$key" "$prior" >&2; return 1 ;;
         esac
     fi
@@ -145,6 +146,7 @@ set_textedit_pref() {
     fi
 }
 
+# shellcheck disable=SC2317
 restore_textedit_pref() {
     saved=$1
     key=${saved##*/}
@@ -171,6 +173,7 @@ demo_pid=
 chrome_pid=
 textedit_started=0
 prefs_backup=
+# shellcheck disable=SC2317
 cleanup() {
     status=$?
     trap - 0
