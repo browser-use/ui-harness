@@ -35,10 +35,14 @@ type Config struct {
 	terraRequestModel               string
 	modelKey                        string
 	modelToken                      string
+	chatGPT                         *chatGPTToken
 	eventFile                       *os.File
 }
 
+const chatGPTAuth = "chatgpt"
+
 func CLI(args []string) int {
+	auth := os.Getenv("UIH_MODEL_AUTH")
 	flags := flag.NewFlagSet("ui-harness relay", flag.ContinueOnError)
 	addr := flags.String("listen", ":8000", "HTTP listen address")
 	eventsPath := flags.String("events", "", "write relay events to a new JSONL file")
@@ -48,7 +52,11 @@ func CLI(args []string) int {
 	defaultUsage := flags.Usage
 	flags.Usage = func() {
 		defaultUsage()
-		_, _ = fmt.Fprintf(flags.Output(), "providers: gemini-live %s openai-realtime\n", terraModel)
+		providers := "gemini-live " + terraModel
+		if auth != chatGPTAuth {
+			providers += " openai-realtime"
+		}
+		_, _ = fmt.Fprintln(flags.Output(), "providers:", providers)
 	}
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -65,16 +73,7 @@ func CLI(args []string) int {
 		return 2
 	}
 	config := Config{Token: token, Model: selectedModel(*model), Scheduling: *scheduling, ReasoningEffort: *effort}
-	configure := config.configureModel
-	if config.Model == terraModel {
-		configure = config.configureTerra
-	} else if isOpenAIRealtimeModel(config.Model) {
-		configure = config.configureOpenAIRealtime
-	} else if err := config.configureGemini(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 2
-	}
-	if err := configure(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
+	if err := config.configureProvider(auth, os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -117,6 +116,29 @@ func CLI(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func (c *Config) configureProvider(auth, base, keyFile, tokenFile string) error {
+	if auth != "" && auth != chatGPTAuth {
+		return errors.New("UIH_MODEL_AUTH must be empty or chatgpt")
+	}
+	switch {
+	case c.Model == terraModel:
+		return c.configureTerra(base, keyFile, tokenFile, auth == chatGPTAuth)
+	case isOpenAIRealtimeModel(c.Model):
+		if auth == chatGPTAuth {
+			return errors.New("OpenAI Realtime needs an API key; Sign in with ChatGPT supports Terra only")
+		}
+		return c.configureOpenAIRealtime(base, keyFile, tokenFile)
+	default:
+		if auth == chatGPTAuth {
+			return errors.New("Gemini Live does not support Sign in with ChatGPT")
+		}
+		if err := c.configureGemini(); err != nil {
+			return err
+		}
+		return c.configureModel(base, keyFile, tokenFile)
+	}
 }
 
 type clientFeatures struct {

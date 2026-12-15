@@ -24,15 +24,26 @@ const (
 	openAIBase = "https://api.openai.com"
 )
 
-func (c *Config) configureTerra(base, keyFile, tokenFile string) error {
+func (c *Config) configureTerra(base, keyFile, tokenFile string, chatGPT bool) error {
 	c.terraRequestModel = os.Getenv("UIH_TERRA_MODEL")
 	if tokenFile != "" {
 		return errors.New("UIH_MODEL_TOKEN_FILE is only supported for Gemini Live")
+	}
+	if chatGPT && keyFile == "" {
+		return errors.New("UIH_MODEL_KEY_FILE is required for Sign in with ChatGPT")
 	}
 	base = strings.TrimRight(base, "/")
 	if keyFile != "" {
 		if base != "" && base != openAIBase && base != openAIBase+"/v1" {
 			return errors.New("with UIH_MODEL_KEY_FILE, UIH_MODEL_BASE must be " + openAIBase)
+		}
+		if chatGPT {
+			token := &chatGPTToken{path: keyFile}
+			if _, err := token.reload(); err != nil {
+				return err
+			}
+			c.ModelBase, c.chatGPT = openAIBase, token
+			return nil
 		}
 		key, err := livewire.ReadSecretFile(keyFile, "UIH_MODEL_KEY_FILE", "API key")
 		if err != nil {
@@ -61,7 +72,11 @@ type terraAPI struct {
 	instructions string
 	effort       string
 	tools        []object
+	chatGPT      *chatGPTToken
+	history      []any
 }
+
+const terraResponseLimit = 8 << 20
 
 func newTerraAPI(config Config, features clientFeatures) terraAPI {
 	base := strings.TrimRight(config.ModelBase, "/")
@@ -102,7 +117,7 @@ func newTerraAPI(config Config, features clientFeatures) terraAPI {
 				return http.ErrUseLastResponse
 			},
 		},
-		endpoint: base + "/responses", key: config.modelKey, model: model,
+		endpoint: base + "/responses", key: config.modelKey, model: model, chatGPT: config.chatGPT,
 		instructions: desktopInstructions(features), effort: effort, tools: tools,
 	}
 }
@@ -142,7 +157,7 @@ type terraReply struct {
 	err   error
 }
 
-func (api terraAPI) start(ctx context.Context, previousID string, inputs []object, finishTurn bool) <-chan terraReply {
+func (api *terraAPI) start(ctx context.Context, previousID string, inputs []object, finishTurn bool) <-chan terraReply {
 	result := make(chan terraReply, 1)
 	go func() {
 		reply, err := api.respond(ctx, previousID, inputs, finishTurn)
@@ -152,13 +167,20 @@ func (api terraAPI) start(ctx context.Context, previousID string, inputs []objec
 	return result
 }
 
-func (api terraAPI) respond(ctx context.Context, previousID string, inputs []object, finishTurn bool) (terraReply, error) {
+func (api *terraAPI) respond(ctx context.Context, previousID string, inputs []object, finishTurn bool) (terraReply, error) {
 	body := object{
 		"model": api.model, "input": inputs, "instructions": api.instructions,
 		"tools": api.tools, "parallel_tool_calls": false,
 		"reasoning": object{"effort": api.effort}, "store": true,
 	}
-	if previousID != "" {
+	var history []any
+	key := api.key
+	if api.chatGPT != nil {
+		history = terraReplayInput(api.history, inputs)
+		body["input"], body["store"], body["stream"] = history, false, true
+		body["include"] = []string{"reasoning.encrypted_content"}
+		key = api.chatGPT.current()
+	} else if previousID != "" {
 		body["previous_response_id"] = previousID
 	}
 	if finishTurn {
@@ -168,42 +190,87 @@ func (api terraAPI) respond(ctx context.Context, previousID string, inputs []obj
 	if err != nil {
 		return terraReply{}, errors.New("cannot encode Responses request")
 	}
+	resp, err := api.post(ctx, data, key)
+	if err != nil {
+		return terraReply{}, err
+	}
+	if api.chatGPT != nil && resp.StatusCode == http.StatusUnauthorized {
+		_ = resp.Body.Close()
+		key, err = api.chatGPT.reload()
+		if err != nil {
+			return terraReply{}, fmt.Errorf("Responses API HTTP 401: Sign in with ChatGPT authentication failed: %w", err)
+		}
+		resp, err = api.post(ctx, data, key)
+		if err != nil {
+			return terraReply{}, err
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	reader := io.LimitReader(resp.Body, terraResponseLimit)
+	if resp.StatusCode != http.StatusOK {
+		if api.chatGPT != nil {
+			return terraReply{}, terraChatGPTHTTPError(resp.StatusCode, reader)
+		}
+		return terraReply{}, fmt.Errorf("Responses API HTTP %d", resp.StatusCode)
+	}
+	var response terraResponse
+	if api.chatGPT != nil {
+		response, err = readTerraStream(reader)
+		if err != nil {
+			return terraReply{}, err
+		}
+	} else if err := json.NewDecoder(reader).Decode(&response); err != nil || response.ID == "" {
+		return terraReply{}, errors.New("invalid Responses API response")
+	}
+	reply, err := response.reply()
+	if err == nil && api.chatGPT != nil {
+		for _, item := range response.Output {
+			history = append(history, item)
+		}
+		api.history = history
+	}
+	return reply, err
+}
+
+func (api *terraAPI) post(ctx context.Context, data []byte, key string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api.endpoint, bytes.NewReader(data))
 	if err != nil {
-		return terraReply{}, errors.New("cannot create Responses request")
+		return nil, errors.New("cannot create Responses request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if api.key != "" {
-		req.Header.Set("Authorization", "Bearer "+api.key)
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := api.client.Do(req)
 	if err != nil {
-		return terraReply{}, errors.New("Responses request failed")
+		return nil, errors.New("Responses request failed")
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return terraReply{}, fmt.Errorf("Responses API HTTP %d", resp.StatusCode)
+	return resp, nil
+}
+
+type terraResponse struct {
+	ID     string
+	Status string
+	Output []json.RawMessage
+}
+
+func (response terraResponse) reply() (terraReply, error) {
+	if response.Status != "completed" {
+		return terraReply{}, errors.New("Responses API did not complete the turn")
 	}
-	var response struct {
-		ID     string
-		Status string
-		Output []struct {
+	reply := terraReply{id: response.ID}
+	var paragraphs []string
+	for _, raw := range response.Output {
+		var item struct {
 			Type      string
 			CallID    string `json:"call_id"`
 			Name      string
 			Arguments string
 			Content   []struct{ Type, Text, Refusal string }
 		}
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&response); err != nil || response.ID == "" {
-		return terraReply{}, errors.New("invalid Responses API response")
-	}
-	if response.Status != "completed" {
-		return terraReply{}, errors.New("Responses API did not complete the turn")
-	}
-	reply := terraReply{id: response.ID}
-	var paragraphs []string
-	for _, item := range response.Output {
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return terraReply{}, errors.New("invalid Responses API response")
+		}
 		switch item.Type {
 		case "function_call":
 			var args object
@@ -335,8 +402,10 @@ func terraSession(ctx context.Context, mac *websocket.Conn, config Config, featu
 }
 
 // drive runs the Responses tool loop. A delegated task returns its first final
-// reply to the caller so that the voice session stays open.
+// reply to the caller so that the voice session stays open. Each run owns its
+// history and waits for each request before starting the next one.
 func (api terraAPI) drive(ctx context.Context, events *eventLog, messages <-chan livewire.Message, readErr <-chan error, input *terraInput, singleTask bool, send func(livewire.Message) error) (string, error) {
+	api.history = nil
 	var previousID string
 	var pending <-chan terraReply
 	for {
