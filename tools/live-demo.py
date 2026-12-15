@@ -1,6 +1,7 @@
 """Record the shared frames with FFmpeg and check the fish demo."""
 
 import colorsys
+import errno
 from html.parser import HTMLParser
 import json
 import os
@@ -31,14 +32,20 @@ def fish_path():
 
 def log_missing_fish(out):
     target = fish_path()
-    if target.exists():
+    try:
+        target.stat()
+    except FileNotFoundError:
+        status = f"{target} is missing (ENOENT)."
+    except PermissionError as exc:
+        status = f"Could not determine whether {target} exists: {ssh_error(exc)}"
+    else:
         return
     with (out / "desktop-fish.log").open("x", encoding="utf-8") as log:
-        print(f"{target} is missing.", file=log)
+        print(f"SSH context: {status}", file=log)
         try:
             entries = sorted(path for path in target.parent.iterdir() if path.name.startswith("fish"))
         except OSError as exc:
-            print(f"Could not list Desktop: {exc}", file=log)
+            print(f"Could not list Desktop: {ssh_error(exc)}", file=log)
             return
         if not entries:
             print("No fish* entries on the Desktop.", file=log)
@@ -50,7 +57,57 @@ def log_missing_fish(out):
                     with path.open("rb") as saved:
                         print(f"  First 200 bytes: {saved.read(200)!r}", file=log)
             except OSError as exc:
-                print(f"Could not inspect {path.name!r}: {exc}", file=log)
+                print(f"Could not inspect {path.name!r}: {ssh_error(exc)}", file=log)
+
+
+def ssh_error(exc):
+    if exc.errno == errno.EPERM:
+        return f"EPERM (macOS TCC denied SSH-context access; file status unknown): {exc}"
+    return str(exc)
+
+
+def log_aqua_fish(out, aqua):
+    home = Path.home()
+    paths = (
+        "Desktop/fish.html", "Documents/fish.html", "Desktop/Untitled copy",
+        "Desktop/Untitled copy.txt", "Desktop/fish.html.txt", "Desktop/fish.rtf",
+    )
+    env = dict(os.environ, LC_ALL="C")
+    with (out / "aqua-fish.log").open("x", encoding="utf-8") as log:
+        for path in paths:
+            full_path = home / path
+            try:
+                result = subprocess.run([*aqua, "/usr/bin/head", "-c", "300", str(full_path)],
+                                        capture_output=True, env=env, timeout=5)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"{full_path}: read failed: {exc}", file=log)
+                continue
+            if result.returncode == 0:
+                status = f"exists, first {len(result.stdout)} bytes: {result.stdout!r}"
+            else:
+                detail = result.stderr.decode(errors="replace").strip()
+                if detail.endswith("Operation not permitted"):
+                    status = f"EPERM (macOS TCC denied Aqua-context access; file status unknown): {detail}"
+                elif detail.endswith("No such file or directory"):
+                    status = f"missing (ENOENT): {detail}"
+                else:
+                    status = f"read failed (exit {result.returncode}): {detail}"
+            print(f"{full_path}: {status}", file=log)
+
+
+def record_finder_reveals(aqua, launcher, recorder_input, log):
+    failed = False
+    for folder in ("Desktop", "Documents"):
+        try:
+            subprocess.run([*aqua, "/usr/bin/open", str(Path.home() / folder)],
+                           stdout=log, stderr=log, check=True, timeout=5)
+            time.sleep(2)
+            subprocess.run([launcher, "live", "--capture-frame"], stdout=recorder_input,
+                           stderr=log, check=True, timeout=45)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Could not record Finder reveal for {folder}: {exc}", file=log, flush=True)
+            failed = True
+    return failed
 
 
 def chrome_url(port, timeout=3):
@@ -97,7 +154,7 @@ def interrupted(_signum, _frame):
     raise InterruptedError("Live demo interrupted")
 
 
-def run(out, limit, chrome_port, command):
+def run(out, limit, chrome_port, gui_uid, command):
     screen = out / "screen.mov"
     recorder = [
         "ffmpeg", "-nostdin", "-loglevel", "warning", "-n", "-f", "image2pipe",
@@ -112,19 +169,27 @@ def run(out, limit, chrome_port, command):
 
         recording = subprocess.Popen(recorder, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
         live = None
+        result = None
+        reveal_failed = False
+        aqua = ["/bin/launchctl", "asuser", gui_uid]
         try:
             start = time.monotonic()
             record("live_start")
             live = subprocess.Popen(command, stdout=recording.stdin, start_new_session=True)
-            recording.stdin.close()
             deadline = start + limit
             previous_save = None
+            reported_denial = False
             opened = False
             while True:
                 try:
                     info = fish_path().stat()
                 except FileNotFoundError:
                     previous_save = None
+                except PermissionError as exc:
+                    previous_save = None
+                    if not reported_denial:
+                        record("fish_stat_denied", error=ssh_error(exc))
+                        reported_denial = True
                 else:
                     signature = (info.st_ino, info.st_mtime_ns, info.st_size)
                     if signature != previous_save:
@@ -141,7 +206,7 @@ def run(out, limit, chrome_port, command):
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    stop_process(live, signal.SIGKILL)
+                    stop_process(live)
                     print(f"Live session exceeded {limit} seconds.", file=sys.stderr)
                     result = 124
                     break
@@ -150,11 +215,19 @@ def run(out, limit, chrome_port, command):
             if live is not None:
                 record("live_end", elapsed_ms=round((time.monotonic() - start) * 1000))
                 stop_process(live)
-            recording.stdin.close()
             try:
-                recording.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                stop_process(recording)
+                if result is not None:
+                    reveal_failed = record_finder_reveals(aqua, command[0], recording.stdin, log)
+            finally:
+                recording.stdin.close()
+                try:
+                    recording.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    stop_process(recording)
+            try:
+                log_aqua_fish(out, aqua)
+            except OSError as exc:
+                print(f"Could not log Aqua save diagnostics: {exc}", file=sys.stderr)
             try:
                 log_missing_fish(out)
             except OSError as exc:
@@ -164,6 +237,8 @@ def run(out, limit, chrome_port, command):
         (out / "chrome-tab.json").write_text(json.dumps({"url": url, "error": error}) + "\n", encoding="utf-8")
         if result == 0 and (recording.returncode != 0 or not screen.is_file() or not screen.stat().st_size):
             raise RuntimeError("Screen recorder produced no video. See recording.log.")
+        if result == 0 and reveal_failed:
+            raise RuntimeError("Screen recording is missing a Finder reveal. See recording.log.")
         return result if result >= 0 else 128 - result
 
 
@@ -292,6 +367,8 @@ def check(out):
     reasons = []
     try:
         html = fish_path().read_text(encoding="utf-8-sig")
+    except PermissionError as exc:
+        reasons.append(f"SSH context could not read Desktop/fish.html: {ssh_error(exc)}")
     except (OSError, UnicodeError):
         reasons.append("Desktop/fish.html is missing or unreadable as UTF-8")
     else:
@@ -332,7 +409,7 @@ if __name__ == "__main__":
     try:
         mode, directory, *args = sys.argv[1:]
         if mode == "run":
-            sys.exit(run(Path(directory), int(args[0]), int(args[1]), args[2:]))
+            sys.exit(run(Path(directory), int(args[0]), int(args[1]), args[2], args[3:]))
         if mode == "check":
             sys.exit(check(Path(directory)))
         raise ValueError(f"Unknown mode: {mode}")

@@ -42,7 +42,7 @@ esac
 umask 077
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
-for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json desktop-fish.log; do
+for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json desktop-fish.log aqua-fish.log; do
     if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
         printf 'Output already exists: %s\n' "$out/$name" >&2
         exit 1
@@ -74,10 +74,6 @@ aqua() {
     /bin/launchctl asuser "$gui_uid" "$@"
 }
 textedit_domain=com.apple.TextEdit
-textedit_prefs="$HOME/Library/Containers/com.apple.TextEdit/Data/Library/Preferences"
-if [ -d "$textedit_prefs" ]; then
-    textedit_domain="$textedit_prefs/com.apple.TextEdit"
-fi
 textedit_defaults() {
     defaults_action=$1
     shift
@@ -219,7 +215,17 @@ set_textedit_pref RichTextWithGraphics -bool false
 set_textedit_pref AddExtensionToNewPlainTextFiles -bool false
 set_textedit_pref NSNavLastRootDirectory -string "$HOME/Desktop"
 set_textedit_pref NSNavLastCurrentDirectoryForOpen -string "$HOME/Desktop"
-rm -f "$HOME/Desktop/fish.html"
+if ! restart_error=$(LC_ALL=C aqua /usr/bin/killall cfprefsd 2>&1); then
+    case $restart_error in
+        *'No matching processes'*) ;;
+        *) printf 'Could not restart cfprefsd in Aqua: %s\n' "$restart_error" >&2; exit 1 ;;
+    esac
+fi
+if ! rich_text=$(textedit_defaults read RichText) || [ "$rich_text" != 0 ]; then
+    printf 'TextEdit setup failed: expected RichText=0 in Aqua after restarting cfprefsd.\n' >&2
+    exit 1
+fi
+aqua /bin/rm -f "$HOME/Desktop/fish.html"
 
 if [ -n "$port" ]; then
     UIH_MODEL_TOKEN_FILE="${UIH_MODEL_TOKEN_FILE:-}" \
@@ -275,7 +281,7 @@ export UIH_LIVE_BROWSER UIH_LIVE_BROWSER_PID
 textedit_started=1
 aqua /usr/bin/open -F -b com.apple.TextEdit
 
-python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$root/ui-harness" live \
+python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$gui_uid" "$root/ui-harness" live \
     --speak "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome." \
     --speak-at 12 "Make the background ocean blue and add three fish with names." \
     --timeline "$out/timeline.jsonl" --frame-stream &

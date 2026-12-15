@@ -85,6 +85,7 @@ func parse(args []string) (options, string, error) {
 	initial := flags.String("speak", "", "synthesize and stream an initial request")
 	flags.BoolVar(&opts.privacyCheck, "privacy-check", false, "run the desktop privacy preflight and print its JSON report")
 	flags.BoolVar(&opts.preflightOnly, "preflight-only", false, "print the desktop privacy preflight verdict without starting a session")
+	flags.BoolVar(&opts.captureFrame, "capture-frame", false, "write one local JPEG to stdout without starting a model session")
 	flags.BoolVar(&opts.mic, "mic", false, "stream the default microphone")
 	flags.BoolVar(&opts.voice, "voice", false, "play spoken model replies")
 	frameStream := flags.Bool("frame-stream", false, "write the shared JPEG frames to stdout (requires --timeline)")
@@ -110,7 +111,7 @@ func parse(args []string) (options, string, error) {
 	if flags.NArg() != 0 || (opts.text != "" && *initial != "") {
 		return opts, "", errors.New("use --speak or --text for the initial request")
 	}
-	if opts.privacyCheck || opts.preflightOnly {
+	if opts.privacyCheck || opts.preflightOnly || opts.captureFrame {
 		err := opts.parseBrowser()
 		return opts, "", err
 	}
@@ -213,6 +214,17 @@ func start(ctx context.Context, opts options, path, computerCommand string) erro
 		return err
 	}
 	defer func() { _ = backend.Close() }()
+	if opts.captureFrame {
+		mac := &desktop{backend: backend, privacy: opts.windowPrivacy(computerCommand), runJXA: osascript}
+		capture, stop := context.WithTimeout(ctx, 15*time.Second)
+		defer stop()
+		frame, _, err := mac.capture(capture)
+		if err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(frame)
+		return err
+	}
 	mac, err := newDesktop(setup, backend, osascript)
 	cancel()
 	if err != nil {

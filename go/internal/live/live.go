@@ -22,7 +22,7 @@ type options struct {
 	browser                      []string
 	chromePID                    int32
 	mic, voice, privacyCheck     bool
-	preflightOnly                bool
+	preflightOnly, captureFrame  bool
 }
 
 type timeline struct {
