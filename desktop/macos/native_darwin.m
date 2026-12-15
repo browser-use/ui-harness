@@ -254,7 +254,7 @@ static BOOL pointHitsWindow(int pid, uint32_t windowID, CGPoint point) {
 int cu_options_click(int pid, uint32_t windowID, double x, double y, int button, int count, uint64_t flags, uint32_t milliseconds) {
     CGPoint point = CGPointMake(x, y);
     if (windowID && !pointHitsWindow(pid, windowID, point)) return -2;
-    if (!pointBelongsToProcess(pid, x, y)) return -1;
+    if (pid > 0 && !pointBelongsToProcess(pid, x, y)) return -1;
     CGMouseButton mouse = button == 2 ? kCGMouseButtonCenter : (button == 1 ? kCGMouseButtonRight : kCGMouseButtonLeft);
     CGEventType downType = button == 2 ? kCGEventOtherMouseDown : (button == 1 ? kCGEventRightMouseDown : kCGEventLeftMouseDown);
     CGEventType upType = button == 2 ? kCGEventOtherMouseUp : (button == 1 ? kCGEventRightMouseUp : kCGEventLeftMouseUp);
@@ -539,12 +539,30 @@ unsigned char *cu_capture(uint32_t windowID, size_t *length, char **failure) {
     }, length, failure);
 }
 
-void cu_main_display_bounds(double *x, double *y, double *width, double *height) {
-    CGRect rect = CGDisplayBounds(CGMainDisplayID());
+void cu_main_display_bounds(double *x, double *y, double *width, double *height, size_t *pixelWidth, size_t *pixelHeight) {
+    CGDirectDisplayID display = CGMainDisplayID();
+    CGRect rect = CGDisplayBounds(display);
     *x = rect.origin.x;
     *y = rect.origin.y;
     *width = rect.size.width;
     *height = rect.size.height;
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    *pixelWidth = mode ? CGDisplayModeGetPixelWidth(mode) : 0;
+    *pixelHeight = mode ? CGDisplayModeGetPixelHeight(mode) : 0;
+    if (mode) CGDisplayModeRelease(mode);
+}
+
+int cu_live_click(double pixelX, double pixelY, bool showCursor) {
+    double x, y, width, height;
+    size_t pixelWidth, pixelHeight;
+    cu_main_display_bounds(&x, &y, &width, &height, &pixelWidth, &pixelHeight);
+    if (!pixelWidth || !pixelHeight || width <= 0 || height <= 0) return -1;
+    x += pixelX * width / pixelWidth;
+    y += pixelY * height / pixelHeight;
+    if (showCursor) cu_cursor_move(x, y);
+    int result = cu_options_click(0, 0, x, y, 0, 1, 0, 0);
+    if (showCursor && result == 1) cu_cursor_click(x, y);
+    return result;
 }
 
 unsigned char *cu_capture_screen(size_t *length, char **failure) {

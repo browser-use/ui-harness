@@ -73,7 +73,7 @@ func cuLivePCM(data *C.uchar, length C.int) {
 	}
 }
 
-func registerLive(s *mcp.Server) {
+func (d *desktop) registerLive(s *mcp.Server) {
 	add(s, "live_start", "Start the live session controls and requested audio devices.", func(ctx context.Context, in struct {
 		Mic   bool `json:"mic"`
 		Voice bool `json:"voice"`
@@ -158,6 +158,27 @@ func registerLive(s *mcp.Server) {
 		}
 		return status{true}, nil
 	})
+	add(s, "live_click", "Post a left click using main-display pixels from the live session.", func(_ context.Context, in struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+	}) (status, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if liveSession.Load() == nil || !cuLiveAllowsInput() {
+			return status{}, errors.New("live input is unavailable")
+		}
+		if err := checkAccessibility(); err != nil {
+			return status{}, err
+		}
+		switch C.cu_live_click(C.double(in.X), C.double(in.Y), C.bool(agentCursor)) {
+		case -1:
+			return status{}, errors.New("main display geometry is unavailable")
+		case 0:
+			return status{}, errors.New("macOS could not post the click event")
+		default:
+			return status{true}, nil
+		}
+	})
 	add(s, "live_highlight", "Show a click-through desktop annotation for two seconds.", func(_ context.Context, in struct {
 		X     float64 `json:"x"`
 		Y     float64 `json:"y"`
@@ -179,7 +200,7 @@ func registerLive(s *mcp.Server) {
 			c := liveSession.Load()
 			if request, ok := req.(*mcp.CallToolRequest); ok && c != nil {
 				switch request.Params.Name {
-				case "click", "scroll", "press_key", "type_text", "launch_app", "live_highlight":
+				case "click", "live_click", "scroll", "press_key", "type_text", "launch_app", "live_highlight":
 					if err := c.Wait(ctx); err != nil {
 						result := &mcp.CallToolResult{}
 						result.SetError(err)

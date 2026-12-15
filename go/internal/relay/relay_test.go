@@ -146,6 +146,10 @@ func testRelay(t *testing.T, config Config, browser bool) {
 	}
 	reply := livewire.Message{Type: "tool_results", Results: []livewire.Result{
 		{ID: request.Calls[0].ID, Name: request.Calls[0].Name, Response: livewire.Output{OK: true}},
+		{ID: "click", Name: "click", Response: livewire.Output{
+			Error:    "Mac Tools click: input failed (" + token + ")",
+			Position: &livewire.Position{X: 1512, Y: 982, Unit: "display_pixel"},
+		}},
 	}}
 	if err := livewire.Write(ctx, mac, reply); err != nil {
 		t.Fatal(err)
@@ -164,12 +168,15 @@ func testRelay(t *testing.T, config Config, browser bool) {
 	for _, want := range []string{
 		`"model":"models/gemini-test"`, `"activityStart":{}`, `"mimeType":"image/jpeg"`,
 		`"mimeType":"audio/pcm;rate=16000"`, `"activityEnd":{}`,
-		`"functionResponses":[{"id":"model-call","name":"type_text","response":{"ok":true}}]`,
+		`"functionResponses":[{"id":"model-call","name":"type_text","response":{"ok":true}},{"id":"click","name":"click","response":{"ok":false,`,
 	} {
 		select {
 		case raw := <-directions:
 			if !strings.Contains(string(raw), want) {
 				t.Errorf("expected %s in model message %s", want, raw)
+			}
+			if strings.Contains(string(raw), `"position"`) {
+				t.Error("relay sent diagnostic coordinates to the model")
 			}
 			if want == `"model":"models/gemini-test"` {
 				if !strings.Contains(string(raw), `"name":"draw_highlight"`) {
@@ -198,7 +205,9 @@ func testRelay(t *testing.T, config Config, browser bool) {
 			t.Fatalf("found private content in session log")
 		}
 	}
-	for _, want := range []string{`"event":"frame"`, `"event":"tool_calls"`, `"text":"hello [redacted] `, `"event":"model_error"`} {
+	for _, want := range []string{`"event":"frame"`, `"event":"tool_calls"`, `"text":"hello [redacted] `, `"event":"model_error"`,
+		`"failures":[{"error":"Mac Tools click: input failed ([redacted])","name":"click","ok":false,"position":{"x":1512,"y":982,"unit":"display_pixel"}}]`,
+	} {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("missing log field %s", want)
 		}

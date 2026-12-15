@@ -167,7 +167,9 @@ func geminiInput(msg livewire.Message, scheduling string) (object, error) {
 	case "tool_results":
 		responses := make([]object, 0, len(msg.Results))
 		for _, result := range msg.Results {
-			response := object{"id": result.ID, "name": result.Name, "response": result.Response}
+			output := result.Response
+			output.Position = nil
+			response := object{"id": result.ID, "name": result.Name, "response": output}
 			if scheduling != "" {
 				response["scheduling"] = scheduling
 			}

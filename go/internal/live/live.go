@@ -33,14 +33,16 @@ type timeline struct {
 }
 
 type timelineEvent struct {
-	Event     string `json:"event"`
-	AtMS      int64  `json:"at_ms"`
-	UnixMS    int64  `json:"unix_ms"`
-	Input     string `json:"input,omitempty"`
-	Tool      string `json:"tool,omitempty"`
-	LatencyMS *int64 `json:"latency_ms,omitempty"`
-	OK        *bool  `json:"ok,omitempty"`
-	Summary   string `json:"summary,omitempty"`
+	Event     string             `json:"event"`
+	AtMS      int64              `json:"at_ms"`
+	UnixMS    int64              `json:"unix_ms"`
+	Input     string             `json:"input,omitempty"`
+	Tool      string             `json:"tool,omitempty"`
+	LatencyMS *int64             `json:"latency_ms,omitempty"`
+	OK        *bool              `json:"ok,omitempty"`
+	Summary   string             `json:"summary,omitempty"`
+	Error     string             `json:"error,omitempty"`
+	Position  *livewire.Position `json:"position,omitempty"`
 }
 
 func (t *timeline) record(event timelineEvent) error {
@@ -341,17 +343,22 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 		start := time.Now()
 		out, err := s.mac.execute(task.ctx, screen, s.browser, call) //nolint:contextcheck // Derived from this session context when the call was received.
 		completion = time.Now()
+		if err != nil {
+			out.Error = redact(err.Error(), s.timeline.tokens...)
+		}
+		latency := completion.Sub(start).Milliseconds()
+		event := timelineEvent{
+			Event: "tool_call", Tool: toolName(call.Name), LatencyMS: &latency, OK: &out.OK,
+			Error: out.Error, Position: out.Position,
+		}
+		logErr := s.timeline.record(event)
 		if s.control != nil {
 			if idleErr := s.control.acting(ctx, false); idleErr != nil {
 				return false, idleErr
 			}
 		}
-		if err != nil {
-			out.Error = redact(err.Error(), s.timeline.tokens...)
-		}
-		latency := completion.Sub(start).Milliseconds()
-		if err := s.timeline.record(timelineEvent{Event: "tool_call", Tool: toolName(call.Name), LatencyMS: &latency, OK: &out.OK}); err != nil {
-			return false, err
+		if logErr != nil {
+			return false, logErr
 		}
 		if task.ctx.Err() == nil {
 			task.output = &out

@@ -32,11 +32,13 @@ type Config struct {
 	Scheduling                      string
 	modelKey                        string
 	modelToken                      string
+	eventFile                       *os.File
 }
 
 func CLI(args []string) int {
 	flags := flag.NewFlagSet("ui-harness relay", flag.ContinueOnError)
 	addr := flags.String("listen", ":8000", "HTTP listen address")
+	eventsPath := flags.String("events", "", "write relay events to a new JSONL file")
 	model := flags.String("model", DefaultModel, "Gemini Live model")
 	scheduling := flags.String("scheduling", "", "test non-blocking results with INTERRUPT or WHEN_IDLE")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
@@ -58,14 +60,24 @@ func CLI(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "cannot locate relay log directory")
-		return 1
+	if *eventsPath != "" {
+		file, err := os.OpenFile(*eventsPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // Operator-selected file.
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer func() { _ = file.Close() }()
+		config.eventFile = file
+	} else {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cannot locate relay log directory")
+			return 1
+		}
+		config.LogDir = filepath.Join(home, "relay-logs")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	config.LogDir = filepath.Join(home, "relay-logs")
 	server := &http.Server{
 		Addr: *addr, ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -79,7 +91,7 @@ func CLI(args []string) int {
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
-	err = server.ListenAndServe()
+	err := server.ListenAndServe()
 	stop()
 	<-finish
 	if !errors.Is(err, http.ErrServerClosed) {
@@ -137,7 +149,7 @@ type eventLog struct {
 	secrets *strings.Replacer
 }
 
-func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
+func (l *eventLog) event(kind string, size int, calls []livewire.Call, results ...livewire.Result) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	fields := object{"event": kind, "bytes": size, "elapsed_ms": time.Since(l.start).Milliseconds()}
@@ -160,20 +172,43 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call) {
 		}
 		fields["tools"] = tools
 	}
+	var failures []object
+	for _, result := range results {
+		if !result.Response.OK {
+			failure := object{
+				"name": l.secrets.Replace(result.Name), "ok": false,
+				"error": l.secrets.Replace(result.Response.Error),
+			}
+			if result.Response.Position != nil {
+				position := result.Response.Position
+				if position.Unit == "display_pixel" || position.Unit == "point" || position.Unit == "frame_pixel" {
+					failure["position"] = position
+				}
+			}
+			failures = append(failures, failure)
+		}
+	}
+	if len(failures) != 0 {
+		fields["failures"] = failures
+	}
 	if err := l.enc.Encode(fields); err != nil {
 		log.Print("relay session log write failed")
 	}
 }
 
 func session(ctx context.Context, mac *websocket.Conn, config Config, features clientFeatures) error {
-	if err := os.MkdirAll(config.LogDir, 0o700); err != nil {
-		return errors.New("cannot create relay log directory")
+	file := config.eventFile
+	if file == nil {
+		if err := os.MkdirAll(config.LogDir, 0o700); err != nil {
+			return errors.New("cannot create relay log directory")
+		}
+		var err error
+		file, err = os.CreateTemp(config.LogDir, time.Now().UTC().Format("20060102T150405")+"-*.jsonl")
+		if err != nil {
+			return errors.New("cannot create relay session log")
+		}
+		defer func() { _ = file.Close() }()
 	}
-	file, err := os.CreateTemp(config.LogDir, time.Now().UTC().Format("20060102T150405")+"-*.jsonl")
-	if err != nil {
-		return errors.New("cannot create relay session log")
-	}
-	defer func() { _ = file.Close() }()
 	secrets := []string{config.Token, "[redacted]"}
 	if config.modelKey != "" {
 		secrets = append(secrets, config.modelKey, "[redacted]")
@@ -225,7 +260,7 @@ func macToModel(ctx context.Context, mac, model *websocket.Conn, config Config, 
 		if err != nil {
 			return err
 		}
-		events.event(msg.Type, len(raw), nil)
+		events.event(msg.Type, len(raw), nil, msg.Results...)
 		if err := livewire.Write(ctx, model, input); err != nil {
 			return err
 		}

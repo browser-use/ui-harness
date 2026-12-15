@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,6 +21,7 @@ const CommandEnv = "BH_COMPUTER_USE_COMMAND"
 
 type Backend struct {
 	session *mcp.ClientSession
+	stderr  *stderrTail
 }
 
 func Connect(ctx context.Context, executable string) (*Backend, error) {
@@ -33,13 +36,38 @@ func Connect(ctx context.Context, executable string) (*Backend, error) {
 	// not terminate a healthy backend. After SIGTERM the relay gets 5 s to boot
 	// out its launchd job (2 s ExitTimeOut) before the transport kills it.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, args...) //nolint:gosec // Explicitly configured by the MCP host.
-	cmd.Stderr = os.Stderr
+	stderr := &stderrTail{}
+	cmd.Stderr = io.MultiWriter(stderr, os.Stderr)
 	client := mcp.NewClient(&mcp.Implementation{Name: "ui-harness"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd, TerminateDuration: 5 * time.Second}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("connect to macOS Computer Use: %w", err)
+		return nil, fmt.Errorf("connect to macOS Computer Use: %w", stderr.withError(err))
 	}
-	return &Backend{session: session}, nil
+	return &Backend{session: session, stderr: stderr}, nil
+}
+
+const stderrLimit = 4096
+
+type stderrTail struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (s *stderrTail) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data = append(s.data, p[max(0, len(p)-stderrLimit):]...)
+	s.data = s.data[max(0, len(s.data)-stderrLimit):]
+	return len(p), nil
+}
+
+func (s *stderrTail) withError(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if detail := strings.TrimSpace(string(s.data)); detail != "" {
+		return fmt.Errorf("%w; Mac Tools stderr: %s", err, detail)
+	}
+	return err
 }
 
 // command is how to start the helper: for the helper app, this binary's own relay
@@ -66,7 +94,11 @@ func command(configured string) (string, []string, error) {
 func (b *Backend) Close() error { return b.session.Close() }
 
 func (b *Backend) Call(ctx context.Context, tool string, args any) (*mcp.CallToolResult, error) {
-	return b.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	result, err := b.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil && b.stderr != nil {
+		return nil, b.stderr.withError(err)
+	}
+	return result, err
 }
 
 func (b *Backend) HasTool(ctx context.Context, name string) (bool, error) {

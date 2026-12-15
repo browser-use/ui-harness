@@ -45,9 +45,16 @@ type Result struct {
 }
 
 type Output struct {
-	OK      bool   `json:"ok"`
-	Error   string `json:"error,omitempty"`
-	Summary string `json:"summary,omitempty"`
+	OK       bool      `json:"ok"`
+	Error    string    `json:"error,omitempty"`
+	Summary  string    `json:"summary,omitempty"`
+	Position *Position `json:"position,omitempty"`
+}
+
+type Position struct {
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	Unit string  `json:"unit"`
 }
 
 func Dial(ctx context.Context, endpoint string, header http.Header) (*websocket.Conn, error) {

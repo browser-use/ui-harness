@@ -42,7 +42,7 @@ esac
 umask 077
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
-for name in timeline.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json; do
+for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json; do
     if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
         printf 'Output already exists: %s\n' "$out/$name" >&2
         exit 1
@@ -63,7 +63,28 @@ if [ -n "${UIH_PROXY_TOKEN_FILE:-}" ]; then
     export UIH_PROXY_TOKEN_FILE
 fi
 
-/usr/bin/osascript -l JavaScript >/dev/null <<'JXA'
+# asuser selects the Aqua bootstrap namespace. It keeps the caller's UID,
+# so start the demo as the account that owns the logged-in desktop.
+gui_uid=$(/usr/bin/stat -f %u /dev/console)
+if [ "$gui_uid" = 0 ] || [ "$gui_uid" != "$(/usr/bin/id -u)" ]; then
+    printf 'Run the demo as the logged-in desktop user (UID %s).\n' "$gui_uid" >&2
+    exit 1
+fi
+aqua() {
+    /bin/launchctl asuser "$gui_uid" "$@"
+}
+textedit_domain=com.apple.TextEdit
+textedit_prefs="$HOME/Library/Containers/com.apple.TextEdit/Data/Library/Preferences"
+if [ -d "$textedit_prefs" ]; then
+    textedit_domain="$textedit_prefs/com.apple.TextEdit"
+fi
+textedit_defaults() {
+    action=$1
+    shift
+    aqua /usr/bin/defaults "$action" "$textedit_domain" "$@"
+}
+
+aqua /usr/bin/osascript -l JavaScript >/dev/null <<'JXA'
 ObjC.import('AppKit');
 function textEditApps() {
     return $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.TextEdit');
@@ -96,6 +117,7 @@ relay_pid=
 demo_pid=
 chrome_pid=
 restore_rich_text=0
+restore_save_directory=0
 cleanup() {
     status=$?
     trap - 0
@@ -114,9 +136,16 @@ cleanup() {
     fi
     if [ "$restore_rich_text" = 1 ]; then
         if [ "$prior_rich_text" = unset ]; then
-            defaults delete com.apple.TextEdit RichText || status=1
+            textedit_defaults delete RichText || status=1
         else
-            defaults write com.apple.TextEdit RichText -bool "$prior_rich_text" || status=1
+            textedit_defaults write RichText -bool "$prior_rich_text" || status=1
+        fi
+    fi
+    if [ "$restore_save_directory" = 1 ]; then
+        if [ "$save_directory_was_set" = 1 ]; then
+            textedit_defaults write NSNavLastRootDirectory -string "$prior_save_directory" || status=1
+        else
+            textedit_defaults delete NSNavLastRootDirectory || status=1
         fi
     fi
     printf '%s\n' "$out"
@@ -128,7 +157,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # Start TextEdit in plain-text mode so the model can save real HTML.
-if prior_rich_text=$(defaults read com.apple.TextEdit RichText 2>/dev/null); then
+if prior_rich_text=$(textedit_defaults read RichText 2>/dev/null); then
     case $prior_rich_text in
         0) prior_rich_text=false ;;
         1) prior_rich_text=true ;;
@@ -137,12 +166,24 @@ if prior_rich_text=$(defaults read com.apple.TextEdit RichText 2>/dev/null); the
 else
     prior_rich_text=unset
 fi
-defaults write com.apple.TextEdit RichText -bool false
 restore_rich_text=1
+textedit_defaults write RichText -bool false
+
+# AppKit may choose a more recent location or iCloud instead of this default.
+save_directory_was_set=0
+if prior_save_directory=$(textedit_defaults read NSNavLastRootDirectory 2>/dev/null); then
+    save_directory_was_set=1
+fi
+if [ "$save_directory_was_set" = 0 ] ||
+    [ "$(textedit_defaults read-type NSNavLastRootDirectory)" = 'Type is string' ]; then
+    if textedit_defaults write NSNavLastRootDirectory -string "$HOME/Desktop"; then
+        restore_save_directory=1
+    fi
+fi
 
 if [ -n "$port" ]; then
     UIH_MODEL_TOKEN_FILE="${UIH_MODEL_TOKEN_FILE:-}" \
-        "$root/ui-harness" relay --listen "127.0.0.1:$port" >"$out/relay.log" 2>&1 &
+        "$root/ui-harness" relay --listen "127.0.0.1:$port" --events "$out/relay-events.jsonl" >"$out/relay.log" 2>&1 &
     relay_pid=$!
     attempts=0
     until curl --noproxy '*' -fsS --max-time 1 "$UIH_RELAY_URL/healthz" >/dev/null 2>&1; do
@@ -162,7 +203,7 @@ set -- "$chrome" "--user-data-dir=$out/chrome-profile" --no-first-run \
 "$@" about:blank >"$out/chrome.log" 2>&1 &
 chrome_pid=$!
 if [ "${UIH_NO_PRIVACY_MASK:-0}" != 1 ]; then
-    /usr/bin/osascript -l JavaScript - "$chrome_pid" >/dev/null <<'JXA'
+    aqua /usr/bin/osascript -l JavaScript - "$chrome_pid" >/dev/null <<'JXA'
 ObjC.import('AppKit');
 function run(argv) {
     const chromePID = Number(argv[0]);

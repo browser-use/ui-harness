@@ -128,6 +128,18 @@ func relay(app, dir, label string, launch func(job string) error) error {
 	if err := launch(job); err != nil {
 		return err
 	}
+	// Write helper diagnostics before this process closes the MCP stdio stream.
+	defer func() {
+		file, err := os.Open(stderr) //nolint:gosec // Fixed path in our private launchd directory.
+		if err != nil {
+			return
+		}
+		defer func() { _ = file.Close() }()
+		if info, err := file.Stat(); err == nil {
+			_, _ = file.Seek(max(0, info.Size()-stderrLimit), io.SeekStart)
+			_, _ = io.CopyN(os.Stderr, file, stderrLimit)
+		}
+	}()
 	go func() {
 		_, _ = io.Copy(inPipe, os.Stdin)
 		_ = inPipe.Close()
@@ -146,8 +158,7 @@ func relay(app, dir, label string, launch func(job string) error) error {
 	select {
 	case c = <-first:
 	case <-time.After(15 * time.Second):
-		detail, _ := os.ReadFile(stderr) //nolint:gosec // Our own temp file.
-		return fmt.Errorf("UI Harness Mac Tools did not respond in the GUI session. %s", bytes.TrimSpace(detail))
+		return errors.New("UI Harness Mac Tools did not respond in the GUI session")
 	}
 	if c.err != nil {
 		if errors.Is(c.err, io.EOF) {

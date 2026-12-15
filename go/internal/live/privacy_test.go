@@ -91,6 +91,36 @@ func TestPrivacyMaskOptOut(t *testing.T) {
 	}
 }
 
+func TestRawCaptureWhenNotificationCenterAppears(t *testing.T) {
+	var screenshot bytes.Buffer
+	if err := jpeg.Encode(&screenshot, image.NewGray(image.Rect(0, 0, 640, 400)), nil); err != nil {
+		t.Fatal(err)
+	}
+	windows := finderWindows
+	mac := &desktop{
+		backend: &fakeMac{jpeg: screenshot.Bytes(), legacy: true},
+		privacy: windowPrivacy{disabled: true},
+		runJXA: func(_ context.Context, script string) ([]byte, error) {
+			if script == displaySize {
+				// A legacy helper can still deliver frames if the display metadata query fails.
+				return nil, fmt.Errorf("display metadata unavailable")
+			}
+			t.Errorf("raw capture queried window owners: %s", windows)
+			return []byte(windows), nil
+		},
+	}
+	for _, visible := range []string{
+		finderWindows,
+		`[` + finderWindow + `,{"owner":"NotificationCenter","layer":25,"bounds":{"width_points":100,"height_points":100}}]`,
+	} {
+		windows = visible
+		frame, _, err := mac.capture(t.Context())
+		if err != nil || !bytes.Equal(frame, screenshot.Bytes()) {
+			t.Fatalf("raw capture with %s: %d bytes, %v", windows, len(frame), err)
+		}
+	}
+}
+
 func TestPrivacyStartup(t *testing.T) {
 	const trusted = `
 		{"owner":"Google Chrome","pid":42,"layer":0,"bounds":{"width_points":100,"height_points":100}},

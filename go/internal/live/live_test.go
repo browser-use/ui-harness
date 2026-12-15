@@ -26,14 +26,16 @@ import (
 )
 
 type fakeMac struct {
-	jpeg    []byte
-	legacy  bool
-	mu      sync.Mutex
-	actions []string
+	jpeg        []byte
+	legacy      bool
+	screenClick bool
+	clickError  string
+	mu          sync.Mutex
+	actions     []string
 }
 
 func (mac *fakeMac) HasTool(_ context.Context, tool string) (bool, error) {
-	return tool == "screen_target" && !mac.legacy, nil
+	return tool == "screen_target" && !mac.legacy || tool == "live_click" && mac.screenClick, nil
 }
 
 func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToolResult, error) {
@@ -49,7 +51,7 @@ func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToo
 		}
 		return &mcp.CallToolResult{
 			Content:           []mcp.Content{&mcp.ImageContent{Data: mac.jpeg, MIMEType: "image/jpeg"}},
-			StructuredContent: map[string]float64{"x_points": 12, "y_points": 8, "width_points": 1440, "height_points": 900},
+			StructuredContent: map[string]float64{"x_points": 12, "y_points": 8, "width_points": 1440, "height_points": 900, "display_width_px": 2880, "display_height_px": 1800},
 		}, nil
 	case "screen_target":
 		if mac.legacy {
@@ -67,6 +69,9 @@ func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToo
 	default:
 		encoded, _ := json.Marshal(args)
 		mac.actions = append(mac.actions, tool+" "+string(encoded))
+		if tool == "live_click" && mac.clickError != "" {
+			return nil, fmt.Errorf("%s", mac.clickError)
+		}
 		return &mcp.CallToolResult{}, nil
 	}
 }
@@ -85,7 +90,7 @@ func TestLegacyMacTools(t *testing.T) {
 			return []byte(finderWindows), nil
 		case script == displaySize:
 			sizeQueries++
-			return []byte(`{"width_points":1440,"height_points":900}`), nil
+			return []byte(`{"width_points":1440,"height_points":900,"display_width_px":2880,"display_height_px":1800}`), nil
 		case script == frontmostPID:
 			return []byte("789\n"), nil
 		default:
@@ -102,11 +107,12 @@ func TestLegacyMacTools(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if sizeQueries != 1 || screen.pixelsX != 1280 || screen.pixelsY != 800 {
+	if sizeQueries != 2 || screen.pixelsX != 1280 || screen.pixelsY != 800 {
 		t.Fatalf("display size queries = %d, frame geometry = %+v", sizeQueries, screen)
 	}
 	for _, action := range []struct{ name, args, want string }{
 		{"click", `{"x":640,"y":400}`, `click {"pid":456,"x":720,"y":450}`},
+		{"click", `{"x":1280,"y":800}`, `click {"pid":789,"x":1440,"y":900}`},
 		{"scroll", `{"x":0,"y":0,"dx":0,"dy":3}`, `scroll {"dx":0,"dy":3,"pid":789,"x":0,"y":0}`},
 		{"type_text", `{"text":"fish"}`, `type_text {"pid":789,"text":"fish"}`},
 		{"press_keys", `{"keys":"cmd+s"}`, `press_key {"key":"cmd+s","pid":789}`},
@@ -115,6 +121,67 @@ func TestLegacyMacTools(t *testing.T) {
 		if err != nil || !out.OK || len(backend.actions) == 0 || backend.actions[len(backend.actions)-1] != action.want {
 			t.Fatalf("%s: got %v, %v, actions %v; want %s", action.name, out, err, backend.actions, action.want)
 		}
+	}
+}
+
+func TestRetinaClick(t *testing.T) {
+	// The helper capped a 3024x1964 capture at 2560px before returning it.
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 2560, 1663)), nil); err != nil {
+		t.Fatal(err)
+	}
+	backend := &fakeMac{jpeg: frame.Bytes(), legacy: true, screenClick: true}
+	mac, err := newDesktop(t.Context(), backend, func(_ context.Context, script string) ([]byte, error) {
+		if script != displaySize {
+			t.Fatalf("unexpected query: %s", script)
+		}
+		return []byte(`{"width_points":1512,"height_points":982,"display_width_px":3024,"display_height_px":1964}`), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac.privacy.disabled = true
+	data, screen, err := mac.capture(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := jpeg.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width != 1280 || config.Height != 831 {
+		t.Fatalf("frame geometry: %+v, %v", config, err)
+	}
+	for _, tc := range []struct{ args, action string }{
+		{`{"x":640,"y":831}`, `live_click {"x":1512,"y":1964}`},
+		{`{"x":640,"y":277}`, `live_click {"x":1512,"y":654.6666666666666}`},
+		{`{"x":-640,"y":0}`, `live_click {"x":-1512,"y":0}`},
+	} {
+		out, err := mac.execute(t.Context(), screen, nil, livewire.Call{Name: "click", Args: json.RawMessage(tc.args)})
+		if err != nil || !out.OK || len(backend.actions) == 0 || backend.actions[len(backend.actions)-1] != tc.action {
+			t.Fatalf("%s: result %+v, error %v, actions %v", tc.args, out, err, backend.actions)
+		}
+	}
+}
+
+func TestFailedClickTimeline(t *testing.T) {
+	var data bytes.Buffer
+	backend := &fakeMac{clickError: "event rejected: test-relay-secret"}
+	s := &session{
+		mac:      &desktop{backend: backend, screenClick: true},
+		screen:   geometry{DisplayWidth: 3024, DisplayHeight: 1964, pixelsX: 1280, pixelsY: 832},
+		timeline: &timeline{start: time.Now(), enc: json.NewEncoder(&data), tokens: []string{"test-relay-secret"}},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// The call executes, then the canceled session skips the frame refresh.
+	_, _ = s.act(ctx, []work{{
+		ctx: t.Context(), call: livewire.Call{Name: "click", Args: json.RawMessage(`{"x":640,"y":416}`)},
+	}})
+	var event timelineEvent
+	if err := json.NewDecoder(&data).Decode(&event); err != nil {
+		t.Fatal(err)
+	}
+	if event.OK == nil || *event.OK || event.Error != "Mac Tools live_click: event rejected: [redacted]" ||
+		event.Position == nil || *event.Position != (livewire.Position{X: 1512, Y: 982, Unit: "display_pixel"}) {
+		t.Fatalf("failed click timeline: %+v", event)
 	}
 }
 

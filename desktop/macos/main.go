@@ -163,12 +163,14 @@ type screenOutput struct {
 	Height   int    `json:"height_px"`
 }
 type screenImage struct {
-	Width        int     `json:"width_px"`
-	Height       int     `json:"height_px"`
-	XPoints      float64 `json:"x_points"`
-	YPoints      float64 `json:"y_points"`
-	WidthPoints  float64 `json:"width_points"`
-	HeightPoints float64 `json:"height_points"`
+	Width         int     `json:"width_px"`
+	Height        int     `json:"height_px"`
+	XPoints       float64 `json:"x_points"`
+	YPoints       float64 `json:"y_points"`
+	WidthPoints   float64 `json:"width_points"`
+	HeightPoints  float64 `json:"height_points"`
+	DisplayWidth  int     `json:"display_width_px"`
+	DisplayHeight int     `json:"display_height_px"`
 }
 
 type screenTargetInput struct {
@@ -429,13 +431,14 @@ func (d *desktop) screenshotScreen(ctx context.Context, _ *mcp.CallToolRequest, 
 	var length C.size_t
 	var failure *C.char
 	var x, y, widthPoints, heightPoints C.double
-	C.cu_main_display_bounds(&x, &y, &widthPoints, &heightPoints)
+	var pixelWidth, pixelHeight C.size_t
+	C.cu_main_display_bounds(&x, &y, &widthPoints, &heightPoints, &pixelWidth, &pixelHeight)
 	raw := C.cu_capture_screen(&length, &failure)
 	image, width, height, err := decodeCapture("screen", raw, length, failure)
 	if err != nil {
 		return nil, screenImage{}, err
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{image}}, screenImage{width, height, float64(x), float64(y), float64(widthPoints), float64(heightPoints)}, nil
+	return &mcp.CallToolResult{Content: []mcp.Content{image}}, screenImage{width, height, float64(x), float64(y), float64(widthPoints), float64(heightPoints), int(pixelWidth), int(pixelHeight)}, nil
 }
 
 // decodeCapture takes ownership of a native capture's image buffer or failure message.
@@ -475,7 +478,7 @@ func main() {
 	desktop := &desktop{observed: make(map[int32]observedApp)}
 	desktop.register(server)
 	desktop.registerMac(server)
-	registerLive(server)
+	desktop.registerLive(server)
 	go func() {
 		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			log.Fatal(err)

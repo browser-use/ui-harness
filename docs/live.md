@@ -38,7 +38,7 @@ Set `BH_COMPUTER_USE_COMMAND` to the absolute path of the installed Mac Tools ap
 
 Live mode supports the main-branch app and reads display size and the frontmost app from AppKit when the helper lacks those capabilities. It prints one notice to stderr when the live controls, microphone input, voice playback, and highlights are unavailable. Use `--text`, `--speak`, or `--speak-at` with that app.
 
-For live controls, microphone input, voice playback, and highlights, build and sign the current Mac Tools app with `desktop/macos/build.sh` and set `BH_COMPUTER_USE_COMMAND` to the resulting app. Also grant it Input Monitoring and, for microphone input, Microphone access. If macOS prompts for a new permission, grant it and restart live mode. To reuse an installed app's macOS privacy grants, build with its bundle ID and designated requirement. For example, on the Mini use the actual path to its installed app.
+For direct desktop clicks, live controls, microphone input, voice playback, and highlights, build and sign the current Mac Tools app with `desktop/macos/build.sh` and set `BH_COMPUTER_USE_COMMAND` to the resulting app. Also grant it Input Monitoring and, for microphone input, Microphone access. If macOS prompts for a new permission, grant it and restart live mode. To reuse an installed app's macOS privacy grants, build with its bundle ID and designated requirement. For example, on the Mini use the actual path to its installed app.
 
 ```sh
 MAC_TOOLS_BUNDLE_ID=local.codex.mac-tools \
@@ -46,7 +46,7 @@ MAC_TOOLS_REQUIREMENTS_FROM="/Applications/Mac Tools.app" \
   desktop/macos/build.sh
 ```
 
-The signature must satisfy the installed app's requirement. The build uses `CODE_SIGN_IDENTITY` when set and otherwise uses the existing local signing keychain or ad hoc signing. The default bundle ID is `local.ui-harness.mac-tools`.
+Live can use older helpers that take a target PID for each click. Those helpers still apply their own Accessibility hit test and can refuse a system panel or a point outside the desktop. The signature must satisfy the installed app's requirement. The build uses `CODE_SIGN_IDENTITY` when set and otherwise uses the existing local signing keychain or ad hoc signing. The default bundle ID is `local.ui-harness.mac-tools`.
 
 ```sh
 ui-harness live --timeline fish.jsonl \
@@ -64,15 +64,15 @@ ui-harness live --mic --voice
 
 The model can call `draw_highlight(x, y, w, h, label)` with pixel coordinates from the latest frame. The box is click-through and disappears after two seconds.
 
-The timeline records request endings, the first model call, tool latencies, and the final summary. It goes to stdout unless `--timeline` specifies a file. Relay logs are private JSONL files in `~/relay-logs` with timings, byte counts, and tool arguments. They omit the media and bearer token.
+The timeline records request endings, the first model call, tool latencies, and the final summary. It goes to stdout unless `--timeline` specifies a file. Failed tool calls include the Mac Tools error and converted coordinates when available. Relay logs record the same failure details alongside timings, byte counts, and tool arguments. The relay writes private JSONL files in `~/relay-logs` by default. Use `ui-harness relay --events /path/to/relay-events.jsonl` to write to a specific new file.
 
 Run `ui-harness live --privacy-check` in the logged-in macOS desktop session to run the privacy preflight by itself. It can hide apps as part of the check. It prints a JSON report to stdout with the initial window inventory, the final inventory if observed after hiding, and a verdict with its reason. The report includes owners, layers, bounds, allow-list decisions, hide targets, and mask candidates. The command exits with status 1 on `WOULD REFUSE`. It uses any configured Chrome PID from a browser already running and needs no relay or model credentials. It captures no frames and starts no browser.
 
-On a trusted throwaway Mac, set `UIH_NO_PRIVACY_MASK=1` for a live session to skip the privacy preflight and stream the main display without masking. Live prints `privacy mask DISABLED — streaming raw screen` to stderr.
+On a trusted throwaway Mac, set `UIH_NO_PRIVACY_MASK=1` for a live session to stream the main display without window checks or masking. The stream continues when Notification Center or a notification overlay appears. Live prints `privacy mask DISABLED — streaming raw screen` to stderr.
 
 ## Fish demo on the Mac
 
-Run from a checkout in the logged-in desktop session with Python 3, FFmpeg, and Google Chrome in `/Applications`. The demo uses the installed Mac Tools app’s Accessibility and Screen Recording grants through `BH_COMPUTER_USE_COMMAND`. Set `UIH_MODEL_TOKEN_FILE` or `UIH_MODEL_KEY_FILE` for a direct connection, or configure the integration as above. The demo asks TextEdit to quit normally, then uses AppKit to force it to quit if it is still running after three seconds. This discards unsaved changes. The demo stops if TextEdit is still running five seconds after the force-quit attempt. After TextEdit quits, the demo deletes `~/Desktop/fish.html`, sets `com.apple.TextEdit RichText` to `false` for new documents, and hides regular apps other than Finder and the Chrome process it starts. On exit it restores the previous `RichText` setting, including removing the key if it was absent.
+Run from a checkout as the account that owns the logged-in desktop session, with Python 3, FFmpeg, and Google Chrome in `/Applications`. The demo uses the installed Mac Tools app’s Accessibility and Screen Recording grants through `BH_COMPUTER_USE_COMMAND`. Set `UIH_MODEL_TOKEN_FILE` or `UIH_MODEL_KEY_FILE` for a direct connection, or configure the integration as above. The demo asks TextEdit to quit normally, then uses AppKit to force it to quit if it is still running after three seconds. This discards unsaved changes. The demo stops if TextEdit is still running five seconds after the force-quit attempt. After TextEdit quits, the demo deletes `~/Desktop/fish.html`. It uses `launchctl asuser` to read and write TextEdit preferences in the Aqua session, using the app’s container preferences when present. It sets `RichText` to `false` for new documents and tries to set `NSNavLastRootDirectory` to `~/Desktop`. The Save panel can still choose another location. On exit the demo restores the prior values or deletes keys it added.
 
 ```sh
 tools/live-demo.sh --timeout 300 ~/fish-demo
@@ -83,7 +83,7 @@ Run `PRIVACY_CHECK=1 tools/live-demo.sh` to print the privacy report before any 
 
 Run `NO_PRIVACY_MASK=1 tools/live-demo.sh ~/fish-demo` to skip hiding apps during setup and use unmasked frames for both the relay and the recording.
 
-By default the demo starts a local relay with a fresh loopback token. To use an existing relay, set `UIH_RELAY_URL` and `UIH_RELAY_TOKEN`, plus `UIH_PROXY_TOKEN_FILE` for a relay behind the exe.dev proxy. FFmpeg packs the same JPEGs sent to the relay into `screen.mov` at one frame per second. The movie plays at a fixed cadence and uses the Mac Tools capture, so FFmpeg and the terminal need no Screen Recording access. The output directory also contains `timeline.jsonl`, `observations.jsonl`, and diagnostics for the recorder and any local relay. The second request starts 12 seconds into the live session. The `--timeout` default is 300 seconds and limits the live command, including its startup.
+By default the demo starts a local relay with a fresh loopback token and records its events in `relay-events.jsonl` in the output directory. To use an existing relay, set `UIH_RELAY_URL` and `UIH_RELAY_TOKEN`, plus `UIH_PROXY_TOKEN_FILE` for a relay behind the exe.dev proxy. FFmpeg packs the same JPEGs sent to the relay into `screen.mov` at one frame per second. The movie plays at a fixed cadence and uses the Mac Tools capture, so FFmpeg and the terminal need no Screen Recording access. The output directory also contains `timeline.jsonl`, `observations.jsonl`, and diagnostics for the recorder and any local relay. The second request starts 12 seconds into the live session. The `--timeout` default is 300 seconds and limits the live command, including its startup.
 
 The demo starts Chrome with a private profile in the output directory and a free loopback CDP port. Live mode exposes `open_in_browser` when `UIH_LIVE_BROWSER` contains the Chrome command as a JSON array of arguments, including the absolute executable path and the same `--user-data-dir` used at startup. Set `UIH_LIVE_BROWSER_PID` to the matching browser process PID when running live manually with dedicated Chrome. The demo sets both variables and saves the final page URL from Chrome's CDP `/json` endpoint to `chrome-tab.json` before stopping the Chrome PID it started.
 
