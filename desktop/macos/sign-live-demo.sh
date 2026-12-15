@@ -32,8 +32,8 @@ esac
 
 umask 077
 label='UIH Mac Tools Local Signing'
-signing="$HOME/Library/Application Support/UI Harness Mac Tools/live-demo-signing"
-keychain="$HOME/Library/Keychains/ui-harness-live-demo-signing.keychain-db"
+signing="${app%/*}/.uih-signing"
+keychain="$signing/uih-signing.keychain-db"
 password_file="$signing/keychain-password"
 mkdir -p "$signing"
 work=
@@ -73,7 +73,8 @@ EOF
     /usr/bin/openssl req -new -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
         -config "$work/openssl.cnf" -keyout "$work/key.pem" -out "$work/cert.pem"
     /usr/bin/openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" \
-        -name "$label" -passout "file:$work/password" -out "$work/identity.p12"
+        -name "$label" -passout "file:$work/password" -out "$work/identity.p12" \
+        -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
     /usr/bin/security create-keychain -p "$password" "$keychain"
     created=1
     /usr/bin/security unlock-keychain -p "$password" "$keychain"
@@ -85,40 +86,54 @@ EOF
     created=0
 else
     [ -r "$password_file" ] || fail "Missing demo keychain password: $password_file"
+    chmod 600 "$password_file"
     password=$(cat "$password_file")
     /usr/bin/security unlock-keychain -p "$password" "$keychain"
     unlocked=1
 fi
 unset password
 
-find_identity() {
-    /usr/bin/security find-identity "$@" -p codesigning "$keychain" |
-        awk -v label="\"$label\"" 'length($2) == 40 && $2 ~ /^[0-9a-fA-F]+$/ && index($0, label) {
-            print tolower($2)
-        }'
+add_to_search_list() {
+    search_list=$(/usr/bin/security list-keychains -d user)
+    set --
+    # security prints one quoted absolute path per line.
+    while IFS= read -r entry; do
+        case $entry in
+            '') continue ;;
+            '    "'*'"') entry=${entry#'    "'}; entry=${entry%'"'} ;;
+            *) fail "Unexpected keychain search list entry: $entry" ;;
+        esac
+        [ "$entry" != "$keychain" ] || return 0
+        set -- "$@" "$entry"
+    done <<EOF
+$search_list
+EOF
+    /usr/bin/security list-keychains -d user -s "$@" "$keychain"
 }
-identity=$(find_identity -v)
-if [ -z "$identity" ]; then
-    [ -n "$(find_identity)" ] || fail "No $label identity in $keychain."
-    [ -n "$work" ] || work=$(mktemp -d "$signing/setup.XXXXXX")
-    /usr/bin/security find-certificate -c "$label" -p "$keychain" >"$work/cert.pem"
-    /usr/bin/security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$work/cert.pem"
-    identity=$(find_identity -v)
-fi
-case $identity in
-    ''|*[!0-9a-f]*) fail "Expected one valid $label identity in $keychain." ;;
+add_to_search_list
+
+# The matching identities include the self-signed certificate without changing trust.
+identities=$(/usr/bin/security find-identity -p codesigning "$keychain")
+leaf_hash=$(printf '%s\n' "$identities" |
+    awk -v label="\"$label\"" '
+        /Valid identities only/ { exit }
+        length($2) == 40 && $2 ~ /^[0-9a-fA-F]+$/ && index($0, label) { print tolower($2) }
+    ')
+case $leaf_hash in
+    ''|*[!0-9a-f]*) printf '%s\n' "$identities" >&2
+        fail "Expected one $label identity in $keychain." ;;
 esac
 
-requirement="identifier \"$bundle_id\" and certificate leaf = H\"$identity\""
+requirement="identifier \"$bundle_id\" and certificate leaf = H\"$leaf_hash\""
 expected=$(printf '%s' "$requirement" | tr '[:upper:]' '[:lower:]')
 designated_requirement() {
-    /usr/bin/codesign -d -r- -- "$app" 2>&1 |
-        sed -n 's/^\(# \)\{0,1\}designated => *//p' |
+    sed -n 's/^\(# \)\{0,1\}designated => *//p' |
         tr '[:upper:]' '[:lower:]'
 }
 
-if [ "$(designated_requirement)" != "$expected" ] ||
-    ! /usr/bin/codesign --verify --deep --strict -- "$app" 2>/dev/null; then
+if ! signature=$(/usr/bin/codesign -d -r- -- "$app" 2>&1) ||
+    [ "$(printf '%s\n' "$signature" | designated_requirement)" != "$expected" ] ||
+    ! /usr/bin/codesign --verify --deep --strict --test-requirement "=$requirement" -- "$app" 2>/dev/null; then
     # Sign nested binaries and bundles depth-first. Signing the outer app signs its main executable.
     find -d "$app/Contents" \( -type f -o -type d \) -exec sh -ec '
         identity=$1 keychain=$2 main=$3
@@ -138,11 +153,12 @@ if [ "$(designated_requirement)" != "$expected" ] ||
             fi
             /usr/bin/codesign --force --sign "$identity" --keychain "$keychain" --timestamp=none -- "$item"
         done
-    ' sh "$identity" "$keychain" "$app/Contents/MacOS/$executable" {} +
-    /usr/bin/codesign --force --sign "$identity" --keychain "$keychain" \
+    ' sh "$label" "$keychain" "$app/Contents/MacOS/$executable" {} +
+    /usr/bin/codesign --force --sign "$label" --keychain "$keychain" \
         --identifier "$bundle_id" --timestamp=none --requirements "=designated => $requirement" -- "$app"
 fi
-/usr/bin/codesign --verify --deep --strict -- "$app"
-[ "$(designated_requirement)" = "$expected" ] ||
+/usr/bin/codesign --verify --deep --strict --test-requirement "=$requirement" -- "$app"
+signature=$(/usr/bin/codesign -d -r- -- "$app" 2>&1) || fail "$signature"
+printf '%s\n' "$signature"
+[ "$(printf '%s\n' "$signature" | designated_requirement)" = "$expected" ] ||
     fail 'The signed Mac Tools app has an unexpected designated requirement.'
-/usr/bin/codesign -d -r- -- "$app"

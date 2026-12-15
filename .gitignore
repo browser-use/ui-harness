@@ -2,6 +2,8 @@
 .env
 # Local harness state may contain credentials and recordings.
 /.*-harness-dev/
+# Local demo signing keychain and password.
+.uih-signing/
 dist/
 .idea/
 .claude/

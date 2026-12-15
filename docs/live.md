@@ -81,7 +81,7 @@ Set `UIH_NO_PRIVACY_MASK=1` or `NO_PRIVACY_MASK=1` to stream the main display un
 
 ## Fish demo on the Mac
 
-Run from a checkout as the account that owns the logged-in desktop session, with Python 3, FFmpeg, and Google Chrome in `/Applications`. Build the demo helper with `desktop/macos/build.sh` and set `BH_COMPUTER_USE_COMMAND` to the absolute path of the rebuilt `UI Harness Mac Tools.app`. The demo signs this helper in a dedicated local keychain and prints its designated requirement. Grant the signed helper Accessibility and Screen Recording on its first run. Subsequent rebuilds use the same local certificate and bundle ID to preserve those grants.
+Run from a checkout as the account that owns the logged-in desktop session, with Python 3, FFmpeg, and Google Chrome in `/Applications`. Build the demo helper with `desktop/macos/build.sh` and set `BH_COMPUTER_USE_COMMAND` to the absolute path of the rebuilt `UI Harness Mac Tools.app`. The demo signs this helper and prints its designated requirement. To sign from SSH without starting the demo, run `desktop/macos/sign-live-demo.sh "$BH_COMPUTER_USE_COMMAND"`. The script keeps the dedicated keychain and its password in `.uih-signing` beside the app. Preserve that directory across rebuilds so the certificate and designated requirement stay the same. Grant the signed helper Accessibility and Screen Recording on its first run.
 
 The demo quits TextEdit at setup and cleanup. It asks the app to quit normally, then uses AppKit to force it to quit if it is still running after three seconds. This discards unsaved changes. Setup stops if TextEdit is still running five seconds after the force-quit attempt.
 

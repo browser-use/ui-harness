@@ -62,6 +62,8 @@ if [ -n "${UIH_PROXY_TOKEN_FILE:-}" ]; then
     export UIH_PROXY_TOKEN_FILE
 fi
 
+"$root/desktop/macos/sign-live-demo.sh" "$BH_COMPUTER_USE_COMMAND"
+
 # asuser selects the Aqua bootstrap namespace. It keeps the caller's UID,
 # so start the demo as the account that owns the logged-in desktop.
 gui_uid=$(/usr/bin/stat -f %u /dev/console)
@@ -72,8 +74,6 @@ fi
 aqua() {
     /bin/launchctl asuser "$gui_uid" "$@"
 }
-aqua "$root/desktop/macos/sign-live-demo.sh" "$BH_COMPUTER_USE_COMMAND"
-
 textedit_domain=com.apple.TextEdit
 textedit_defaults() {
     defaults_action=$1
