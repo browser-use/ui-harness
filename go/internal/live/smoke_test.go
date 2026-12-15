@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/browser-use/ui-harness/go/internal/livewire"
+	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -22,7 +23,7 @@ import (
 
 const fishRequest = "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome."
 
-// TestRelaySmoke requires a running relay, espeak-ng, and ffmpeg.
+// TestRelaySmoke requires a running relay. The speech path also needs espeak-ng and ffmpeg.
 func TestRelaySmoke(t *testing.T) {
 	if os.Getenv("UIH_SMOKE") != "1" {
 		t.Skip("set UIH_SMOKE=1 to run the model smoke test")
@@ -36,7 +37,7 @@ func TestRelaySmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := options{token: os.Getenv(livewire.TokenEnv), proxyToken: proxyToken}
-	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
 	defer cancel()
 	text := os.Getenv("UIH_SMOKE_TEXT") != ""
 	var pcm []byte
@@ -57,7 +58,7 @@ func TestRelaySmoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = conn.CloseNow() }()
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 	if err := awaitReady(ctx, conn); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestRelaySmoke(t *testing.T) {
 		check(send(livewire.Message{Type: "activity_end"}))
 	}
 	var feedback time.Time
-	observation, stop := context.WithTimeout(ctx, 12*time.Second)
+	observation, stop := context.WithTimeout(ctx, 60*time.Second)
 	defer stop()
 	for {
 		var msg livewire.Message
@@ -103,8 +104,17 @@ func TestRelaySmoke(t *testing.T) {
 		if msg.Type == "error" {
 			t.Fatal(msg.Text)
 		}
+		if msg.Type == "model_turn_complete" {
+			t.Fatal("model finished before producing two tool call batches")
+		}
 		if msg.Type != "tool_calls" {
 			continue
+		}
+		if len(msg.Calls) == 0 {
+			t.Fatal("relay sent an empty tool call batch")
+		}
+		if feedback.IsZero() {
+			t.Logf("first_action_ms=%d", time.Since(end).Milliseconds())
 		}
 		for _, call := range msg.Calls {
 			args := call.Args

@@ -1,4 +1,4 @@
-// Package relay connects a Mac live session to Gemini Live.
+// Package relay connects a Mac live session to a model.
 package relay
 
 import (
@@ -30,6 +30,7 @@ import (
 type Config struct {
 	Token, ModelBase, Model, LogDir string
 	Scheduling                      string
+	ReasoningEffort                 string
 	modelKey                        string
 	modelToken                      string
 }
@@ -37,7 +38,12 @@ type Config struct {
 func CLI(args []string) int {
 	flags := flag.NewFlagSet("ui-harness relay", flag.ContinueOnError)
 	addr := flags.String("listen", ":8000", "HTTP listen address")
-	model := flags.String("model", DefaultModel, "Gemini Live model")
+	defaultModel := os.Getenv("UIH_MODEL")
+	if defaultModel == "" {
+		defaultModel = DefaultModel
+	}
+	model := flags.String("model", defaultModel, "model for the live session")
+	effort := flags.String("reasoning-effort", "low", "reasoning effort for gpt-6.1-terra")
 	scheduling := flags.String("scheduling", "", "test non-blocking results with INTERRUPT or WHEN_IDLE")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -53,8 +59,12 @@ func CLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "UIH_RELAY_TOKEN is required")
 		return 2
 	}
-	config := Config{Token: token, Model: *model, Scheduling: *scheduling}
-	if err := config.configureModel(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
+	config := Config{Token: token, Model: *model, Scheduling: *scheduling, ReasoningEffort: *effort}
+	configure := config.configureModel
+	if config.Model == terraModel {
+		configure = config.configureTerra
+	}
+	if err := configure(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -185,6 +195,9 @@ func session(ctx context.Context, mac *websocket.Conn, config Config, features c
 	events.event("session_start", 0, nil)
 	defer events.event("session_end", 0, nil)
 
+	if config.Model == terraModel {
+		return terraSession(ctx, mac, config, features, events)
+	}
 	model, err := dialGemini(ctx, config, features)
 	if err != nil {
 		events.event("model_setup_failed", 0, nil)

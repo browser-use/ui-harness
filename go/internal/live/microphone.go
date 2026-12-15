@@ -93,7 +93,7 @@ func (s *session) microphone(ctx context.Context, scheduled []utterance, start t
 				}
 			}
 			if msg.Type == "activity_end" {
-				return s.endSpeech(ctx, "mic")
+				return s.endSpeech(ctx, "mic", "")
 			}
 		}
 		return s.send(ctx, msg)
@@ -121,7 +121,7 @@ func (s *session) microphone(ctx context.Context, scheduled []utterance, start t
 		case <-due:
 			request := scheduled[0]
 			scheduled = scheduled[1:]
-			if err := s.sendSpeech(ctx, request.pcm); err != nil {
+			if err := s.sendSpeech(ctx, request); err != nil {
 				return err
 			}
 			for range len(s.control.pcm) {

@@ -12,6 +12,12 @@ To run the relay directly on the Mac with a Gemini Live ephemeral token, mint th
 
 For direct authentication with a Gemini API key, store the key in a regular file with mode `0600` and export `UIH_MODEL_KEY_FILE` with its path. The relay sends the key in the `x-goog-api-key` handshake header. Set only one of `UIH_MODEL_TOKEN_FILE` and `UIH_MODEL_KEY_FILE`. Both direct modes use `wss://generativelanguage.googleapis.com`. If you set `UIH_MODEL_BASE` explicitly in direct mode, use that URL.
 
+## GPT-6.1 Terra relay
+
+Start the relay with `UIH_MODEL=gpt-6.1-terra` or `--model gpt-6.1-terra`. On the exe.dev VM, leave the model credential files and `UIH_MODEL_BASE` unset to use the integration at `https://openai-voice.int.exe.xyz`. For a direct connection from the Mac, set `UIH_MODEL_KEY_FILE` to a regular file with mode `0600` containing the OpenAI API key. The relay then uses `https://api.openai.com`.
+
+Terra uses the Responses API with low reasoning effort by default. Change it with `--reasoning-effort`. The relay sends the latest desktop image with each user turn and tool continuation. It queues follow-up requests until the current turn finishes. Use `--text` or scripted `--speak` and `--speak-at` requests. The latter send their source text as a transcript. Model replies appear on stderr. Use Gemini Live for microphone input and spoken model replies.
+
 ## Relay on a remote VM
 
 On the exe.dev VM, store the shared relay token in a private file at `~/.uih-relay-token` and listen on a port in the range 3000–9999. Leave `UIH_MODEL_TOKEN_FILE` and `UIH_MODEL_KEY_FILE` unset so the integration supplies the model credentials.
@@ -81,8 +87,9 @@ The demo starts Chrome with a private profile in the output directory and a free
 
 The checker writes `check.json` and exits nonzero on failure. It looks for a blue background declaration and at least three distinct names in HTML list items or headings, then checks the saved URL from the dedicated Chrome instance. It reports milliseconds from the first request end to the first tool call, first observation of Chrome's `fish.html` tab, and the first `fish.html` save after the follow-up request ends. That save is the proxy for the change becoming visible. The report also includes the time from follow-up end to that save and the total live command duration. Metrics without a corresponding event are marked unavailable.
 
-For a Linux smoke test, start the relay locally and run the following from the Go module with `espeak-ng` and `ffmpeg` installed and `UIH_RELAY_TOKEN` set.
+For a Linux smoke test, start the relay locally and run the following from the Go module with `UIH_RELAY_TOKEN` set. This sends the same text request and synthetic desktop to either model and measures the time to the first tool call. To test Gemini with synthesized speech, omit `UIH_SMOKE_TEXT` and install `espeak-ng` and `ffmpeg`.
 
 ```sh
-UIH_SMOKE=1 UIH_RELAY_URL=http://127.0.0.1:8000 go test ./internal/live -run '^TestRelaySmoke$' -v
+UIH_SMOKE=1 UIH_SMOKE_TEXT=1 UIH_RELAY_URL=http://127.0.0.1:8000 \
+  go test -race ./internal/live -run '^TestRelaySmoke$' -count=1 -v
 ```
