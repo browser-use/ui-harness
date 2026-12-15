@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"image/jpeg"
 	"os/exec"
 	"time"
@@ -82,7 +81,7 @@ func (mac *desktop) capture(ctx context.Context) ([]byte, geometry, error) {
 		return nil, screen, err
 	}
 	// Refresh even when the pre-capture sample came from the cache. Use both
-	// samples to cover banners arriving or disappearing around the capture.
+	// samples to cover app overlays arriving or disappearing around the capture.
 	after, err := mac.windowMasks(ctx, true)
 	if err != nil {
 		return nil, screen, err
@@ -118,16 +117,13 @@ func (mac *desktop) capture(ctx context.Context) ([]byte, geometry, error) {
 			if err != nil {
 				return nil, screen, errors.New("invalid desktop JPEG")
 			}
-			if len(before) != 0 || len(after) != 0 {
+			if mask := desktopMask(screen, source.Bounds(), before, after); mask != nil {
 				masked := image.NewRGBA(source.Bounds())
 				draw.Draw(masked, masked.Bounds(), source, source.Bounds().Min, draw.Src)
-				for _, windows := range [][]geometry{before, after} {
-					for _, window := range windows {
-						rect := maskRect(window, screen, masked.Bounds())
-						draw.Draw(masked, rect, image.NewUniform(color.Black), image.Point{}, draw.Src)
-					}
-				}
+				draw.DrawMask(masked, masked.Bounds(), image.Black, image.Point{}, mask, mask.Bounds().Min, draw.Over)
 				source = masked
+			} else if config.Width <= 1280 {
+				return data.Data, screen, nil
 			}
 			if config.Width > 1280 {
 				screen.pixelsX = 1280

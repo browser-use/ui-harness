@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
+	"log"
 	"math"
 	"slices"
 	"strings"
@@ -232,13 +234,10 @@ func (p *windowPrivacy) action(w desktopWindow) windowAction {
 		return blockWindow
 	}
 	switch w.Owner {
-	case "Finder", "Dock", "Window Server", "WindowServer", "Control Center", "SystemUIServer", "Spotlight", "TextEdit":
+	case "Finder", "Dock", "Window Server", "WindowServer", "Control Center", "ControlCenter",
+		"NotificationCenter", "Notification Center", "Do Not Disturb", "DoNotDisturb", "DnD",
+		"SystemUIServer", "Spotlight", "TextEdit":
 		return allowWindow
-	case "NotificationCenter", "Notification Center":
-		if w.Bounds.Width == 0 || w.Bounds.Height == 0 {
-			return ignoreWindow
-		}
-		return maskWindow
 	default:
 		if w.Helper || (w.Owner == "Google Chrome" && p.chromePID > 0 && w.PID == p.chromePID) {
 			return allowWindow
@@ -272,4 +271,30 @@ func maskRect(window, screen geometry, pixels image.Rectangle) image.Rectangle {
 	bottom := (window.Y + window.Height - screen.Y + padding) * sy
 	return image.Rect(int(math.Floor(left)), int(math.Floor(top)),
 		int(math.Ceil(right)), int(math.Ceil(bottom))).Add(pixels.Min).Intersect(pixels)
+}
+
+func desktopMask(screen geometry, pixels image.Rectangle, before, after []geometry) *image.Alpha {
+	var mask *image.Alpha
+	for _, windows := range [][]geometry{before, after} {
+		for _, window := range windows {
+			rect := maskRect(window, screen, pixels)
+			if rect.Empty() {
+				continue
+			}
+			if mask == nil {
+				mask = image.NewAlpha(pixels)
+			}
+			draw.Draw(mask, rect, image.Opaque, image.Point{}, draw.Src)
+		}
+	}
+	if mask == nil {
+		return nil
+	}
+	// Count the union of clipped, padded rectangles across both samples.
+	covered := bytes.Count(mask.Pix, []byte{0xff})
+	if covered*10 >= len(mask.Pix)*9 {
+		log.Printf("live privacy: skipping desktop mask covering %.1f%% of the display", 100*float64(covered)/float64(len(mask.Pix)))
+		return nil
+	}
+	return mask
 }

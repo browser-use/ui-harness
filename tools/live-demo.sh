@@ -10,7 +10,7 @@ if [ "${PRIVACY_CHECK:-0}" = 1 ]; then
     exec "$root/ui-harness" live --privacy-check
 fi
 
-limit=180
+limit=300
 case ${1:-} in
     -h|--help) usage; exit 0 ;;
     --timeout)
@@ -62,21 +62,29 @@ fi
 
 /usr/bin/osascript -l JavaScript >/dev/null <<'JXA'
 ObjC.import('AppKit');
-const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.TextEdit');
+function textEditApps() {
+    return $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.TextEdit');
+}
+function waitForQuit(milliseconds) {
+    const deadline = Date.now() + milliseconds;
+    while (textEditApps().count > 0) {
+        if (Date.now() >= deadline) return false;
+        $.NSThread.sleepForTimeInterval(0.25);
+    }
+    return true;
+}
+const apps = textEditApps();
 for (let i = 0; i < apps.count; i++) {
     apps.objectAtIndex(i).terminate;
 }
-const deadline = Date.now() + 10000;
-for (;;) {
-    let running = false;
-    for (let i = 0; i < apps.count; i++) {
-        if (!apps.objectAtIndex(i).isTerminated) running = true;
+if (!waitForQuit(3000)) {
+    const remaining = textEditApps();
+    for (let i = 0; i < remaining.count; i++) {
+        remaining.objectAtIndex(i).forceTerminate;
     }
-    if (!running) break;
-    if (Date.now() >= deadline) {
-        throw new Error('TextEdit did not quit within 10 seconds. Save or close any unsaved documents, then rerun the demo.');
+    if (!waitForQuit(5000)) {
+        throw new Error('TextEdit is still running after AppKit forceTerminate. Close it and rerun the demo.');
     }
-    $.NSThread.sleepForTimeInterval(0.25);
 }
 JXA
 rm -f "$HOME/Desktop/fish.html"
@@ -84,6 +92,7 @@ rm -f "$HOME/Desktop/fish.html"
 relay_pid=
 demo_pid=
 chrome_pid=
+restore_rich_text=0
 cleanup() {
     status=$?
     trap - 0
@@ -100,6 +109,13 @@ cleanup() {
         kill -TERM "$relay_pid" 2>/dev/null || :
         wait "$relay_pid" 2>/dev/null || :
     fi
+    if [ "$restore_rich_text" = 1 ]; then
+        if [ "$prior_rich_text" = unset ]; then
+            defaults delete com.apple.TextEdit RichText || status=1
+        else
+            defaults write com.apple.TextEdit RichText -bool "$prior_rich_text" || status=1
+        fi
+    fi
     printf '%s\n' "$out"
     exit "$status"
 }
@@ -107,6 +123,19 @@ trap cleanup 0
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Start TextEdit in plain-text mode so the model can save real HTML.
+if prior_rich_text=$(defaults read com.apple.TextEdit RichText 2>/dev/null); then
+    case $prior_rich_text in
+        0) prior_rich_text=false ;;
+        1) prior_rich_text=true ;;
+        *) echo "Could not read TextEdit's RichText setting as a boolean." >&2; exit 1 ;;
+    esac
+else
+    prior_rich_text=unset
+fi
+defaults write com.apple.TextEdit RichText -bool false
+restore_rich_text=1
 
 if [ -n "$port" ]; then
     UIH_MODEL_TOKEN_FILE="${UIH_MODEL_TOKEN_FILE:-}" \

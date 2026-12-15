@@ -71,7 +71,7 @@ func TestPrivacyStartup(t *testing.T) {
 			}
 			report, err := mac.prepareWindows(t.Context())
 			if tc.wantErr == "" {
-				if err != nil || len(mac.privacy.masks) != 1 || report.Verdict != "WOULD STREAM" || len(report.AfterHide) != 4 {
+				if err != nil || len(mac.privacy.masks) != 0 || report.Verdict != "WOULD STREAM" || len(report.AfterHide) != 4 {
 					t.Fatalf("startup: report %+v, masks %v, error %v", report, mac.privacy.masks, err)
 				}
 			} else if err == nil || report.Verdict != "WOULD REFUSE" || len(report.AfterHide) != 6 ||
@@ -81,7 +81,7 @@ func TestPrivacyStartup(t *testing.T) {
 			}
 			initial := report.Windows
 			if len(initial) != 6 || !initial[0].AllowListed || !initial[1].AllowListed || !initial[2].AllowListed ||
-				initial[3].AllowListed || !initial[3].WouldMask || initial[4].AllowListed || !initial[4].WouldHide ||
+				!initial[3].AllowListed || initial[3].WouldMask || initial[4].AllowListed || !initial[4].WouldHide ||
 				initial[5].Owner != "Password Manager" || !initial[5].WouldHide || initial[5].WouldMask {
 				t.Fatalf("initial report: %+v", initial)
 			}
@@ -142,8 +142,8 @@ func TestPrivacyFrameMasks(t *testing.T) {
 					pixel := frame.At(x*screen.pixelsX/1440, y*screen.pixelsY/900)
 					return color.GrayModel.Convert(pixel).(color.Gray).Y
 				}
-				if at(200, 150) > 8 || at(700, 600) < 247 {
-					t.Fatalf("frame %d: banner should be black and the rest of the display white", i)
+				if at(200, 150) < 247 || at(700, 600) < 247 {
+					t.Fatalf("frame %d: notification banner and the rest of the display should stay visible", i)
 				}
 				if i == 1 && at(10, 450) > 8 {
 					t.Fatal("the overlay should be black where it overlaps the display")
@@ -154,6 +154,52 @@ func TestPrivacyFrameMasks(t *testing.T) {
 				t.Fatalf("captured a frame with a blocked owner: %v", err)
 			}
 		})
+	}
+}
+
+func TestPrivacyKeepsChromeVisibleUnderFullDisplayNotification(t *testing.T) {
+	const windows = `[
+		{"owner":"NotificationCenter","pid":99,"layer":25,"bounds":{"width_points":1920,"height_points":1080}},
+		{"owner":"Google Chrome","pid":42,"layer":0,"bounds":{"x_points":110,"y_points":80,"width_points":1000,"height_points":680}}
+	]`
+	var screenshot bytes.Buffer
+	frame := image.NewRGBA(image.Rect(0, 0, 960, 540))
+	draw.Draw(frame, frame.Bounds(), image.White, image.Point{}, draw.Src)
+	if err := jpeg.Encode(&screenshot, frame, nil); err != nil {
+		t.Fatal(err)
+	}
+	mac := &desktop{backend: &fakeMac{jpeg: screenshot.Bytes(), legacy: true}, privacy: windowPrivacy{chromePID: 42}}
+	mac.runJXA = func(_ context.Context, script string) ([]byte, error) {
+		switch {
+		case strings.HasSuffix(script, onScreenWindows):
+			return []byte(windows), nil
+		case script == displaySize:
+			return []byte(`{"width_points":1920,"height_points":1080}`), nil
+		default:
+			t.Fatalf("unexpected AppKit query: %s", script)
+			return nil, nil
+		}
+	}
+	report, err := mac.prepareWindows(t.Context())
+	if err != nil || report.Verdict != "WOULD STREAM" || report.Windows[0].WouldMask {
+		t.Fatalf("preflight: %+v, %v", report, err)
+	}
+	data, _, err := mac.capture(t.Context())
+	if err != nil || !bytes.Equal(data, screenshot.Bytes()) {
+		t.Fatalf("expected the original frame with Chrome visible, got %d bytes, error %v", len(data), err)
+	}
+}
+
+func TestDesktopMaskCoverage(t *testing.T) {
+	screen := geometry{Width: 1920, Height: 1080}
+	pixels := image.Rect(0, 0, 960, 540)
+	left := []geometry{{Width: 960, Height: 1080}}
+	right := []geometry{{X: 960, Width: 800, Height: 1080}}
+	if mask := desktopMask(screen, pixels, left, right); mask != nil {
+		t.Fatal("expected to skip masks whose combined coverage exceeds 90%")
+	}
+	if mask := desktopMask(screen, pixels, left, left); mask == nil || mask.AlphaAt(100, 100).A != 255 || mask.AlphaAt(800, 100).A != 0 {
+		t.Fatal("expected overlapping samples to cover only the left side")
 	}
 }
 
