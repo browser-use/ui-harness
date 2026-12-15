@@ -19,15 +19,26 @@ import (
 )
 
 func TestRelay(t *testing.T) {
-	t.Run("integration", func(t *testing.T) { testRelay(t, Config{}, false) })
-	t.Run("API key", func(t *testing.T) { testRelay(t, Config{modelKey: "test-gemini-key"}, true) })
+	t.Setenv("UIH_MODEL", "")
+	t.Setenv("UIH_THINKING_LEVEL", "")
+	t.Run("integration", func(t *testing.T) {
+		testRelay(t, Config{}, false, "gemini-3.8-live", "")
+	})
+	t.Run("API key", func(t *testing.T) {
+		testRelay(t, Config{Model: "gemini-test", modelKey: "test-gemini-key"}, true, "gemini-test", "")
+	})
 	t.Run("ephemeral token", func(t *testing.T) {
-		testRelay(t, Config{modelToken: "auth_tokens/test+token&more=1"}, true)
+		t.Setenv("UIH_MODEL", "models/gemini-3.8-live-extended-thinking")
+		t.Setenv("UIH_THINKING_LEVEL", "lOw")
+		testRelay(t, Config{Model: "gemini-test", modelToken: "auth_tokens/test+token&more=1"}, true, "gemini-3.8-live-extended-thinking", "LOW")
 	})
 }
 
-func testRelay(t *testing.T, config Config, browser bool) {
+func testRelay(t *testing.T, config Config, browser bool, wantModel, wantLevel string) {
 	t.Helper()
+	if err := config.configureGemini(); err != nil {
+		t.Fatal(err)
+	}
 	const token = "test-relay-token"
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -85,7 +96,6 @@ func testRelay(t *testing.T, config Config, browser bool) {
 	logs := t.TempDir()
 	config.Token = token
 	config.ModelBase = "ws" + strings.TrimPrefix(provider.URL, "http")
-	config.Model = "gemini-test"
 	config.LogDir = logs
 	server := httptest.NewServer(Handler(config))
 	defer server.Close()
@@ -165,8 +175,8 @@ func testRelay(t *testing.T, config Config, browser bool) {
 	if failure := receive("error"); strings.Contains(failure.Text, token) {
 		t.Fatal("relay forwarded sensitive upstream error")
 	}
-	for _, want := range []string{
-		`"model":"models/gemini-test"`, `"activityStart":{}`, `"mimeType":"image/jpeg"`,
+	for i, want := range []string{
+		`"model":"models/` + wantModel + `"`, `"activityStart":{}`, `"mimeType":"image/jpeg"`,
 		`"mimeType":"audio/pcm;rate=16000"`, `"activityEnd":{}`,
 		`"functionResponses":[{"id":"model-call","name":"type_text","response":{"ok":true}},{"id":"click","name":"click","response":{"ok":false,`,
 	} {
@@ -178,7 +188,14 @@ func testRelay(t *testing.T, config Config, browser bool) {
 			if strings.Contains(string(raw), `"position"`) {
 				t.Error("relay sent diagnostic coordinates to the model")
 			}
-			if want == `"model":"models/gemini-test"` {
+			if i == 0 {
+				wantConfig := `"generationConfig":{"responseModalities":["AUDIO"]`
+				if wantLevel != "" {
+					wantConfig += `,"thinkingConfig":{"thinkingLevel":"` + wantLevel + `"}`
+				}
+				if !strings.Contains(string(raw), wantConfig+`}`) {
+					t.Errorf("unexpected generation config in setup %s", raw)
+				}
 				if !strings.Contains(string(raw), `"name":"draw_highlight"`) {
 					t.Errorf("highlight tool missing from setup %s", raw)
 				}
@@ -211,6 +228,24 @@ func testRelay(t *testing.T, config Config, browser bool) {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("missing log field %s", want)
 		}
+	}
+}
+
+func TestConfigureGeminiThinkingLevel(t *testing.T) {
+	for _, tc := range []struct {
+		model, level, wantError string
+	}{
+		{"gemini-3.8-live-extended-thinking", "invalid", "UIH_THINKING_LEVEL must be HIGH, MEDIUM, or LOW"},
+		{"gemini-3.8-live", "HIGH", "UIH_THINKING_LEVEL requires the gemini-3.8-live-extended-thinking model"},
+	} {
+		t.Run(tc.level, func(t *testing.T) {
+			t.Setenv("UIH_MODEL", tc.model)
+			t.Setenv("UIH_THINKING_LEVEL", tc.level)
+			var config Config
+			if err := config.configureGemini(); err == nil || err.Error() != tc.wantError {
+				t.Fatalf("want %q, got %v", tc.wantError, err)
+			}
+		})
 	}
 }
 

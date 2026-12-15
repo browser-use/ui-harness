@@ -30,6 +30,7 @@ import (
 type Config struct {
 	Token, ModelBase, Model, LogDir string
 	Scheduling                      string
+	ThinkingLevel                   string
 	modelKey                        string
 	modelToken                      string
 	eventFile                       *os.File
@@ -56,6 +57,10 @@ func CLI(args []string) int {
 		return 2
 	}
 	config := Config{Token: token, Model: *model, Scheduling: *scheduling}
+	if err := config.configureGemini(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	if err := config.configureModel(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2

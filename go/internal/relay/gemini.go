@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -15,11 +16,35 @@ import (
 )
 
 const (
-	DefaultBase  = "wss://gemini-voice.int.exe.xyz"
-	DefaultModel = "gemini-3.1-flash-live-preview"
-	directBase   = "wss://generativelanguage.googleapis.com"
-	geminiPath   = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+	DefaultBase           = "wss://gemini-voice.int.exe.xyz"
+	DefaultModel          = "gemini-3.8-live"
+	extendedThinkingModel = "gemini-3.8-live-extended-thinking"
+	directBase            = "wss://generativelanguage.googleapis.com"
+	geminiPath            = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 )
+
+func (c *Config) configureGemini() error {
+	if model := strings.TrimPrefix(os.Getenv("UIH_MODEL"), "models/"); model != "" {
+		c.Model = model
+	} else {
+		c.Model = strings.TrimPrefix(c.Model, "models/")
+	}
+	if c.Model == "" {
+		c.Model = DefaultModel
+	}
+	c.ThinkingLevel = strings.ToUpper(os.Getenv("UIH_THINKING_LEVEL"))
+	switch c.ThinkingLevel {
+	case "":
+		return nil
+	case "HIGH", "MEDIUM", "LOW":
+		if c.Model != extendedThinkingModel {
+			return errors.New("UIH_THINKING_LEVEL requires the " + extendedThinkingModel + " model")
+		}
+		return nil
+	default:
+		return errors.New("UIH_THINKING_LEVEL must be HIGH, MEDIUM, or LOW")
+	}
+}
 
 func (c *Config) configureModel(base, keyFile, tokenFile string) error {
 	if keyFile != "" && tokenFile != "" {
@@ -129,9 +154,13 @@ func dialGemini(ctx context.Context, config Config, features clientFeatures) (*w
 	if features.voice {
 		instruction += " Speak concise replies aloud. Say any closing reply before calling done."
 	}
+	generationConfig := object{"responseModalities": []string{"AUDIO"}}
+	if config.ThinkingLevel != "" {
+		generationConfig["thinkingConfig"] = object{"thinkingLevel": config.ThinkingLevel}
+	}
 	setup := object{
 		"model":               "models/" + strings.TrimPrefix(config.Model, "models/"),
-		"generationConfig":    object{"responseModalities": []string{"AUDIO"}},
+		"generationConfig":    generationConfig,
 		"systemInstruction":   object{"parts": []object{{"text": instruction}}},
 		"tools":               []object{{"functionDeclarations": declarations(config.Scheduling, features)}},
 		"realtimeInputConfig": object{"automaticActivityDetection": object{"disabled": true}},

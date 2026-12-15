@@ -6,7 +6,7 @@ Set `UIH_RELAY_TOKEN` to a shared secret and start the relay. It listens on port
 ui-harness relay
 ```
 
-The relay serves `GET /healthz` and accepts one authenticated WebSocket at `/v1/live`. It uses `gemini-3.1-flash-live-preview` by default. Use `--model gemini-4-live --scheduling WHEN_IDLE` to try Gemini 4 with non-blocking tool results. Set `UIH_MODEL_BASE` to override the default integration at `wss://gemini-voice.int.exe.xyz`. The integration handles model credentials.
+The relay serves `GET /healthz` and accepts one authenticated WebSocket at `/v1/live`. It uses `gemini-3.8-live` by default. Set `UIH_MODEL` to override the model selected by `--model` or the default. For extended thinking, set `UIH_MODEL=gemini-3.8-live-extended-thinking` and `UIH_THINKING_LEVEL=LOW` (or `MEDIUM` or `HIGH`). Leave `UIH_THINKING_LEVEL` unset with other models. Use `--model gemini-4-live --scheduling WHEN_IDLE` to try Gemini 4 with non-blocking tool results. Set `UIH_MODEL_BASE` to override the default integration at `wss://gemini-voice.int.exe.xyz`. The integration handles model credentials.
 
 To run the relay directly on the Mac with a Gemini Live ephemeral token, mint the token on another machine via `POST /v1beta/auth_tokens` without locking the setup. Store the returned token on the Mac in a regular file with mode `0600`, with one token per file. Export `UIH_MODEL_TOKEN_FILE` with the file path. The relay sends the token as the `access_token` query parameter on the constrained Gemini Live WebSocket and sends its usual setup message. If the token expires or runs out of uses, replace the file and restart the relay.
 
