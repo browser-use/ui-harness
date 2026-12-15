@@ -29,13 +29,14 @@ type fakeMac struct {
 	jpeg        []byte
 	legacy      bool
 	screenClick bool
+	canSave     bool
 	clickError  string
 	mu          sync.Mutex
 	actions     []string
 }
 
 func (mac *fakeMac) HasTool(_ context.Context, tool string) (bool, error) {
-	return tool == "screen_target" && !mac.legacy || tool == "live_click" && mac.screenClick, nil
+	return tool == "screen_target" && !mac.legacy || tool == "live_click" && mac.screenClick || tool == "save_file" && mac.canSave, nil
 }
 
 func (mac *fakeMac) Call(_ context.Context, tool string, args any) (*mcp.CallToolResult, error) {
@@ -298,9 +299,10 @@ func TestLiveLoop(t *testing.T) {
 	if clientErr != nil {
 		t.Fatal(clientErr)
 	}
-	if notice := stderr.String(); strings.Count(notice, "\n") != 1 ||
-		!strings.Contains(notice, "live controls, microphone input, voice playback, and highlights") {
-		t.Fatalf("expected one missing-features notice, got %q", notice)
+	if output := stderr.String(); strings.Count(output, "\n") != 2 ||
+		!strings.Contains(output, "live controls, microphone input, voice playback, and highlights") ||
+		!strings.HasSuffix(output, "\nModel reply\n") {
+		t.Fatalf("expected the missing-features notice and model reply, got %q", output)
 	}
 	args, err := os.ReadFile(browserArgs)
 	if want := "--user-data-dir=/tmp/demo profile\nfile:///tmp/fish%20%231.html\n"; string(args) != want || err != nil {
@@ -400,8 +402,12 @@ func exerciseLive(ctx context.Context, conn *websocket.Conn, delay chan<- time.D
 				return fmt.Errorf("wrong speech chunk on turn %d", turn)
 			}
 		}
-		if _, err := read("activity_end"); err != nil {
+		end, err := read("activity_end")
+		if err != nil {
 			return err
+		}
+		if want := []string{"first", "second"}[turn-1]; end.Text != want {
+			return fmt.Errorf("speech transcript %q, want %q", end.Text, want)
 		}
 		calls := []livewire.Call{{ID: "6", Name: "done", Args: json.RawMessage(`{"summary":"Finished"}`)}}
 		if turn == 1 {
@@ -414,7 +420,7 @@ func exerciseLive(ctx context.Context, conn *websocket.Conn, delay chan<- time.D
 				{ID: "7", Name: "open_in_browser", Args: json.RawMessage(`{"path_or_url":"/tmp/fish #1.html"}`)},
 			}
 		}
-		if err := livewire.Write(ctx, conn, livewire.Message{Type: "tool_calls", Calls: calls}); err != nil {
+		if err := livewire.Write(ctx, conn, livewire.Message{Type: "tool_calls", Calls: calls, DeferDone: turn == 2}); err != nil {
 			return err
 		}
 		reply, err := read("tool_results")
@@ -433,7 +439,7 @@ func exerciseLive(ctx context.Context, conn *websocket.Conn, delay chan<- time.D
 			}
 		}
 	}
-	return nil
+	return livewire.Write(ctx, conn, livewire.Message{Type: "model_turn_complete", Text: "Model reply", Summary: "Finished"})
 }
 
 func TestDecodeWAV(t *testing.T) {

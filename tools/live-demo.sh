@@ -42,7 +42,7 @@ esac
 umask 077
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
-for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json desktop-fish.log aqua-fish.log; do
+for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json desktop-fish.log aqua-fish.log fish-readback.html; do
     if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
         printf 'Output already exists: %s\n' "$out/$name" >&2
         exit 1
@@ -228,8 +228,7 @@ fi
 aqua /bin/rm -f "$HOME/Desktop/fish.html"
 
 if [ -n "$port" ]; then
-    UIH_MODEL_TOKEN_FILE="${UIH_MODEL_TOKEN_FILE:-}" \
-        "$root/ui-harness" relay --listen "127.0.0.1:$port" --events "$out/relay-events.jsonl" >"$out/relay.log" 2>&1 &
+    "$root/ui-harness" relay --listen "127.0.0.1:$port" --events "$out/relay-events.jsonl" >"$out/relay.log" 2>&1 &
     relay_pid=$!
     attempts=0
     until curl --noproxy '*' -fsS --max-time 1 "$UIH_RELAY_URL/healthz" >/dev/null 2>&1; do

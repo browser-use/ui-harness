@@ -66,32 +66,66 @@ def ssh_error(exc):
     return str(exc)
 
 
+def aqua_read(aqua, path, preview=False):
+    read = ["/usr/bin/head", "-c", "300"] if preview else ["/bin/cat"]
+    try:
+        result = subprocess.run([*aqua, *read, str(path)], capture_output=True,
+                                env=dict(os.environ, LC_ALL="C"), timeout=5)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, False, f"read failed: {exc}"
+    if result.returncode == 0:
+        return result.stdout, False, f"read {len(result.stdout)} bytes"
+    detail = result.stderr.decode(errors="replace").strip()
+    if detail.endswith("Operation not permitted") or detail.endswith("Permission denied"):
+        return None, False, f"Aqua-context access denied; file status unknown: {detail}"
+    if detail.endswith("No such file or directory"):
+        return None, True, f"missing (ENOENT): {detail}"
+    return None, False, f"read failed (exit {result.returncode}): {detail}"
+
+
+def verify_fish(out, aqua, launcher, log, record, events, recover):
+    path = fish_path()
+    contents, missing, status = aqua_read(aqua, path)
+    print(f"Save read-back {path}: {status}", file=log, flush=True)
+    model_attempted = any(event["event"] == "tool_call" and event.get("tool") == "save_file" for event in events)
+    # A model save gets one retry. If the model left a sheet without calling
+    # save_file, give the fallback its initial attempt and one retry.
+    attempts = 0 if not recover else (1 if model_attempted else 2)
+    for attempt in range(1, attempts + 1):
+        if not missing:
+            break
+        record("save_fallback", attempt=attempt)
+        print(f"Save fallback attempt {attempt} for {path}", file=log, flush=True)
+        try:
+            subprocess.run([*aqua, launcher, "live", "--save-file", path.name, "--save-folder", str(path.parent)],
+                           stdout=log, stderr=log, check=True, timeout=40, start_new_session=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Save fallback attempt {attempt} failed: {exc}", file=log, flush=True)
+        contents, missing, status = aqua_read(aqua, path)
+        print(f"Save read-back {path}: {status}", file=log, flush=True)
+    if contents is None:
+        message = f"Could not verify {path} after the live session: {status}"
+        print(message, file=log, flush=True)
+        print(message, file=sys.stderr)
+        record("save_unverified", error=status)
+        return False
+    (out / "fish-readback.html").write_bytes(contents)
+    record("save_verified", bytes=len(contents))
+    return True
+
+
 def log_aqua_fish(out, aqua):
     home = Path.home()
     paths = (
         "Desktop/fish.html", "Documents/fish.html", "Desktop/Untitled copy",
         "Desktop/Untitled copy.txt", "Desktop/fish.html.txt", "Desktop/fish.rtf",
     )
-    env = dict(os.environ, LC_ALL="C")
     with (out / "aqua-fish.log").open("x", encoding="utf-8") as log:
         for path in paths:
             full_path = home / path
-            try:
-                result = subprocess.run([*aqua, "/usr/bin/head", "-c", "300", str(full_path)],
-                                        capture_output=True, env=env, timeout=5)
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"{full_path}: read failed: {exc}", file=log)
-                continue
-            if result.returncode == 0:
-                status = f"exists, first {len(result.stdout)} bytes: {result.stdout!r}"
-            else:
-                detail = result.stderr.decode(errors="replace").strip()
-                if detail.endswith("Operation not permitted"):
-                    status = f"EPERM (macOS TCC denied Aqua-context access; file status unknown): {detail}"
-                elif detail.endswith("No such file or directory"):
-                    status = f"missing (ENOENT): {detail}"
-                else:
-                    status = f"read failed (exit {result.returncode}): {detail}"
+            contents, _, status = aqua_read(aqua, full_path, preview=True)
+            if contents is not None:
+                status = f"exists, first {len(contents)} bytes: {contents!r}"
             print(f"{full_path}: {status}", file=log)
 
 
@@ -171,6 +205,7 @@ def run(out, limit, chrome_port, gui_uid, command):
         live = None
         result = None
         reveal_failed = False
+        save_verified = False
         aqua = ["/bin/launchctl", "asuser", gui_uid]
         try:
             start = time.monotonic()
@@ -217,6 +252,10 @@ def run(out, limit, chrome_port, gui_uid, command):
                 stop_process(live)
             try:
                 if result is not None:
+                    # A stopped session can return zero without a done event.
+                    events = read_events(out / "timeline.jsonl")
+                    ended = result != 0 or any(event["event"] == "done" for event in events)
+                    save_verified = verify_fish(out, aqua, command[0], log, record, events, ended)
                     reveal_failed = record_finder_reveals(aqua, command[0], recording.stdin, log)
             finally:
                 recording.stdin.close()
@@ -239,7 +278,7 @@ def run(out, limit, chrome_port, gui_uid, command):
             raise RuntimeError("Screen recorder produced no video. See recording.log.")
         if result == 0 and reveal_failed:
             raise RuntimeError("Screen recording is missing a Finder reveal. See recording.log.")
-        return result if result >= 0 else 128 - result
+        return (result or int(not save_verified)) if result >= 0 else 128 - result
 
 
 class FishHTML(HTMLParser):
@@ -366,7 +405,10 @@ def timings(out):
 def check(out):
     reasons = []
     try:
-        html = fish_path().read_text(encoding="utf-8-sig")
+        try:
+            html = (out / "fish-readback.html").read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            html = fish_path().read_text(encoding="utf-8-sig")
     except PermissionError as exc:
         reasons.append(f"SSH context could not read Desktop/fish.html: {ssh_error(exc)}")
     except (OSError, UnicodeError):

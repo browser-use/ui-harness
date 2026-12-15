@@ -11,6 +11,7 @@ void cu_main_display_bounds(double *x, double *y, double *width, double *height,
 int cu_live_click(double pixelX, double pixelY, bool showCursor);
 int cu_focus(int pid, bool allowAccessory);
 int cu_press(int index);
+const char *cu_save_file(const char *filename, const char *directory);
 int cu_click(int pid, double x, double y, int button, int count);
 int cu_scroll(int pid, double x, double y, int dx, int dy);
 int cu_drag(int pid, double x, double y, double endX, double endY);

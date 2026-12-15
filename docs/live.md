@@ -12,14 +12,19 @@ To run the relay directly on the Mac with a Gemini Live ephemeral token, mint th
 
 For direct authentication with a Gemini API key, store the key in a regular file with mode `0600` and export `UIH_MODEL_KEY_FILE` with its path. The relay sends the key in the `x-goog-api-key` handshake header. Set only one of `UIH_MODEL_TOKEN_FILE` and `UIH_MODEL_KEY_FILE`. Both direct modes use `wss://generativelanguage.googleapis.com`. If you set `UIH_MODEL_BASE` explicitly in direct mode, use that URL.
 
+## GPT-6.1 Terra relay
+
+Start the relay with `UIH_MODEL=gpt-6.1-terra` or `--model gpt-6.1-terra`. With `UIH_MODEL_BASE` and the model credential files unset, the relay uses the keyless integration at `https://openai-voice.int.exe.xyz`. Start the relay on the exe.dev VM when the Mac cannot reach the integration. For direct authentication, `UIH_MODEL_KEY_FILE` can point to an OpenAI API key in a regular file with mode `0600`. That option uses `https://api.openai.com`.
+
+Terra uses the Responses API with low reasoning effort by default. Change it with `--reasoning-effort`. The relay sends the latest desktop image with each user turn and tool continuation. It queues follow-up requests until the current turn finishes. Use `--text` or scripted `--speak` and `--speak-at` requests. The latter send their source text as a transcript. Model replies appear on stderr. Use Gemini Live for microphone input and spoken model replies.
+
 ## Relay on a remote VM
 
 On the exe.dev VM, store the shared relay token in a private file at `~/.uih-relay-token` and listen on a port in the range 3000–9999. Leave `UIH_MODEL_TOKEN_FILE` and `UIH_MODEL_KEY_FILE` unset so the integration supplies the model credentials.
 
 ```sh
 export UIH_RELAY_TOKEN="$(cat ~/.uih-relay-token)"
-export UIH_MODEL_BASE=wss://gemini-voice.int.exe.xyz
-ui-harness relay --listen :8000
+UIH_MODEL=gpt-6.1-terra ui-harness relay --listen :8000
 ```
 
 On the Mac, store the same relay token in `~/.uih-relay-token` and the exe.dev proxy token in `~/.uih-proxy-token`. Use regular files with mode `0600` and one token per file. Replace `<vm>` with the VM name and use the port from the relay command.
@@ -62,6 +67,8 @@ ui-harness live --mic --voice
 
 `--mic` streams speech from the default microphone as 16 kHz mono PCM16. You can start with the microphone alone or also send an initial text request. Scheduled `--speak-at` utterances share the input stream with the microphone and wait for an ongoing microphone utterance to finish. Microphone audio captured during a synthesized utterance is skipped. `--voice` plays 24 kHz mono model audio through the default output. With both flags enabled, speaking interrupts playback and macOS voice processing reduces speaker echo.
 
+With current Mac Tools, the model can open a Save panel with Command-S and call `save_file(name, folder)`. Mac Tools sets the destination through Go to Folder, sets the filename through Accessibility, presses **Save**, and accepts a confirmation that explicitly keeps the requested extension. A local operator can use the same action with `ui-harness live --save-file fish.html --save-folder ~/Desktop`.
+
 The model can call `draw_highlight(x, y, w, h, label)` with pixel coordinates from the latest frame. The box is click-through and disappears after two seconds.
 
 The timeline records request endings, the first model call, tool latencies, and the final summary. It goes to stdout unless `--timeline` specifies a file. Failed tool calls include the Mac Tools error and converted coordinates when available. Relay logs record the same failure details alongside timings, byte counts, and tool arguments. The relay writes private JSONL files in `~/relay-logs` by default. Use `ui-harness relay --events /path/to/relay-events.jsonl` to write to a specific new file.
@@ -74,12 +81,12 @@ Set `UIH_NO_PRIVACY_MASK=1` or `NO_PRIVACY_MASK=1` to stream the main display un
 
 ## Fish demo on the Mac
 
-Run from a checkout as the account that owns the logged-in desktop session, with Python 3, FFmpeg, and Google Chrome in `/Applications`. The demo uses the installed Mac Tools app’s Accessibility and Screen Recording grants through `BH_COMPUTER_USE_COMMAND`. Set `UIH_MODEL_TOKEN_FILE` or `UIH_MODEL_KEY_FILE` for a direct connection, or configure the integration as above. The demo quits TextEdit at setup and cleanup. It asks the app to quit normally, then uses AppKit to force it to quit if it is still running after three seconds. This discards unsaved changes. Setup stops if TextEdit is still running five seconds after the force-quit attempt.
+Run from a checkout as the account that owns the logged-in desktop session, with Python 3, FFmpeg, and Google Chrome in `/Applications`. For the Accessibility save action, build the current Mac Tools app with the installed app’s signing identity and set `BH_COMPUTER_USE_COMMAND` to the rebuilt app. It uses the Mac Tools Accessibility and Screen Recording grants. The demo quits TextEdit at setup and cleanup. It asks the app to quit normally, then uses AppKit to force it to quit if it is still running after three seconds. This discards unsaved changes. Setup stops if TextEdit is still running five seconds after the force-quit attempt.
 
-The demo uses `launchctl asuser` to write and verify `com.apple.TextEdit` preferences in the Aqua session. It disables `RichText`, `RichTextWithGraphics`, and `AddExtensionToNewPlainTextFiles`, and sets `NSNavLastRootDirectory` and `NSNavLastCurrentDirectoryForOpen` to `~/Desktop`. Setup stops if any write cannot be verified or if `RichText` fails to read back as `0` after restarting `cfprefsd`. The launcher then deletes the previous `~/Desktop/fish.html` and starts TextEdit fresh. Use Cmd+S and enter `fish.html` in the Save panel. If TextEdit asks which extension to use, choose **Use .html**. On exit the demo restores the prior preference values or deletes keys it added.
+The demo uses `launchctl asuser` to write and verify `com.apple.TextEdit` preferences in the Aqua session. It disables `RichText`, `RichTextWithGraphics`, and `AddExtensionToNewPlainTextFiles`, and sets `NSNavLastRootDirectory` and `NSNavLastCurrentDirectoryForOpen` to `~/Desktop`. Setup stops if any write cannot be verified or if `RichText` fails to read back as `0` after restarting `cfprefsd`. The launcher then deletes the previous `~/Desktop/fish.html` and starts TextEdit fresh. On exit the demo restores the prior preference values or deletes keys it added.
 
 ```sh
-tools/live-demo.sh --timeout 300 ~/fish-demo
+UIH_MODEL=gpt-6.1-terra tools/live-demo.sh --timeout 300 ~/fish-demo
 tools/live-check.sh ~/fish-demo
 ```
 
@@ -91,12 +98,13 @@ By default the demo starts a local relay with a fresh loopback token and records
 
 The demo starts Chrome with a private profile in the output directory, a free loopback CDP port, and `--disable-notifications`. macOS system banners can still appear. Live mode exposes `open_in_browser` when `UIH_LIVE_BROWSER` contains the Chrome command as a JSON array of arguments, including the absolute executable path and the same `--user-data-dir` used at startup. Set `UIH_LIVE_BROWSER_PID` to the matching browser process PID when running live manually with dedicated Chrome. The demo sets both variables and saves the final page URL from Chrome's CDP `/json` endpoint to `chrome-tab.json` before stopping the Chrome PID it started.
 
-After the live command ends, the demo opens Desktop and Documents in Finder through Aqua and appends both views to `screen.mov` using Mac Tools. `aqua-fish.log` records the first 300 bytes of each readable save candidate and labels access denials separately from missing files. `desktop-fish.log` records the SSH-context Desktop check when the expected file is missing or its status is unknown.
+After the live command ends, the demo reads back `~/Desktop/fish.html` with Aqua-context `cat` and writes a successful read to `fish-readback.html` for the checker. If the target is missing, it uses the same save action on a frontmost Save panel and checks the target again. It retries once after an attempt and logs any failure in `recording.log`. The demo then opens Desktop and Documents in Finder through Aqua and appends both views to `screen.mov` using Mac Tools. `aqua-fish.log` records the first 300 bytes of each readable save candidate and labels access denials separately from missing files. `desktop-fish.log` records the SSH-context Desktop check when the expected file is missing or its status is unknown.
 
 The checker writes `check.json` and exits nonzero on failure. It looks for a blue background declaration and at least three distinct names in HTML list items or headings, then checks the saved URL from the dedicated Chrome instance. It reports milliseconds from the first request end to the first tool call, first observation of Chrome's `fish.html` tab, and the first `fish.html` save after the follow-up request ends. That save is the proxy for the change becoming visible. The report also includes the time from follow-up end to that save and the total live command duration. Metrics without a corresponding event are marked unavailable.
 
-For a Linux smoke test, start the relay locally and run the following from the Go module with `espeak-ng` and `ffmpeg` installed and `UIH_RELAY_TOKEN` set.
+For a Linux smoke test, start the relay locally and run the following from the Go module with `UIH_RELAY_TOKEN` set. This sends the same text request and synthetic desktop to either model and measures the time to the first tool call. To test Gemini with synthesized speech, omit `UIH_SMOKE_TEXT` and install `espeak-ng` and `ffmpeg`.
 
 ```sh
-UIH_SMOKE=1 UIH_RELAY_URL=http://127.0.0.1:8000 go test ./internal/live -run '^TestRelaySmoke$' -v
+UIH_SMOKE=1 UIH_SMOKE_TEXT=1 UIH_RELAY_URL=http://127.0.0.1:8000 \
+  go test -race ./internal/live -run '^TestRelaySmoke$' -count=1 -v
 ```

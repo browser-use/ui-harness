@@ -28,7 +28,7 @@ func run(ctx context.Context, mac *desktop, opts options, stderr io.Writer) erro
 		if err := synthesize(ctx, opts.speech); err != nil {
 			return err
 		}
-		return runSession(ctx, mac, opts, nil)
+		return runSession(ctx, mac, opts, nil, stderr)
 	}
 	setup, cancelSetup := context.WithTimeout(ctx, 10*time.Second)
 	_, err := callMac(setup, mac, "live_start", map[string]any{"mic": opts.mic, "voice": opts.voice})
@@ -60,7 +60,7 @@ func run(ctx context.Context, mac *desktop, opts options, stderr io.Writer) erro
 	}()
 	err = synthesize(sessionCtx, opts.speech)
 	if err == nil {
-		err = runSession(sessionCtx, mac, opts, control)
+		err = runSession(sessionCtx, mac, opts, control, stderr)
 	}
 	stop(nil)
 	<-monitored

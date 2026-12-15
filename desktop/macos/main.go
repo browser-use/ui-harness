@@ -20,6 +20,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -337,6 +338,27 @@ func (d *desktop) register(s *mcp.Server) {
 		}
 		if result := C.cu_press(C.int(in.Element)); result != 0 {
 			return status{}, fmt.Errorf("AXPress failed (macOS accessibility error %d)", result)
+		}
+		return status{true}, nil
+	})
+	add(s, "save_file", "Set the exact filename and destination of the frontmost Save dialog and press Save using Accessibility.", func(_ context.Context, in struct {
+		Name   string `json:"name" jsonschema:"Exact filename including extension"`
+		Folder string `json:"folder" jsonschema:"Absolute destination folder path"`
+	}) (status, error) {
+		if in.Name == "" || in.Name == "." || in.Name == ".." || strings.ContainsAny(in.Name, "/:\x00") ||
+			!filepath.IsAbs(in.Folder) || strings.ContainsRune(in.Folder, 0) {
+			return status{}, errors.New("expected a filename without path separators and an absolute destination folder")
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if err := checkAccessibility(); err != nil {
+			return status{}, err
+		}
+		name, folder := C.CString(in.Name), C.CString(filepath.Clean(in.Folder))
+		defer C.free(unsafe.Pointer(name))
+		defer C.free(unsafe.Pointer(folder))
+		if failure := C.cu_save_file(name, folder); failure != nil {
+			return status{}, errors.New(C.GoString(failure))
 		}
 		return status{true}, nil
 	})

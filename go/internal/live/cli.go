@@ -85,6 +85,8 @@ func parse(args []string) (options, string, error) {
 	initial := flags.String("speak", "", "synthesize and stream an initial request")
 	flags.BoolVar(&opts.privacyCheck, "privacy-check", false, "run the desktop privacy preflight and print its JSON report")
 	flags.BoolVar(&opts.preflightOnly, "preflight-only", false, "print the desktop privacy preflight verdict without starting a session")
+	flags.StringVar(&opts.saveName, "save-file", "", "save the frontmost Save panel with this filename without starting a model session")
+	flags.StringVar(&opts.saveFolder, "save-folder", "", "destination folder for --save-file")
 	flags.BoolVar(&opts.captureFrame, "capture-frame", false, "write one local JPEG to stdout without starting a model session")
 	flags.BoolVar(&opts.mic, "mic", false, "stream the default microphone")
 	flags.BoolVar(&opts.voice, "voice", false, "play spoken model replies")
@@ -110,6 +112,14 @@ func parse(args []string) (options, string, error) {
 	}
 	if flags.NArg() != 0 || (opts.text != "" && *initial != "") {
 		return opts, "", errors.New("use --speak or --text for the initial request")
+	}
+	if opts.saveName != "" || opts.saveFolder != "" {
+		if opts.saveName == "" || opts.saveFolder == "" || opts.privacyCheck || opts.preflightOnly ||
+			opts.captureFrame || opts.mic || opts.voice || opts.text != "" || *initial != "" || len(opts.speech) != 0 ||
+			*frameStream || *path != "" {
+			return opts, "", errors.New("use --save-file and --save-folder together without session options")
+		}
+		return opts, "", nil
 	}
 	if opts.privacyCheck || opts.preflightOnly || opts.captureFrame {
 		err := opts.parseBrowser()
@@ -174,7 +184,7 @@ func normalize(args []string) ([]string, error) {
 			}
 			normalized = append(normalized, "--speak-at="+args[i+1]+":"+args[i+2])
 			i += 2
-		case "--speak", "-speak", "--text", "-text", "--timeline", "-timeline", "--relay-url", "-relay-url", "--fps", "-fps":
+		case "--speak", "-speak", "--text", "-text", "--timeline", "-timeline", "--relay-url", "-relay-url", "--fps", "-fps", "--save-file", "-save-file", "--save-folder", "-save-folder":
 			normalized = append(normalized, arg)
 			if i+1 < len(args) {
 				i++
@@ -214,6 +224,20 @@ func start(ctx context.Context, opts options, path, computerCommand string) erro
 		return err
 	}
 	defer func() { _ = backend.Close() }()
+	if opts.saveName != "" {
+		ok, err := backend.HasTool(setup, "save_file")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("save requires updated Mac Tools")
+		}
+		mac := &desktop{backend: backend}
+		save, stop := context.WithTimeout(ctx, 15*time.Second)
+		defer stop()
+		_, err = mac.save(save, opts.saveName, opts.saveFolder)
+		return err
+	}
 	if opts.captureFrame {
 		mac := &desktop{backend: backend, privacy: opts.windowPrivacy(computerCommand), runJXA: osascript}
 		capture, stop := context.WithTimeout(ctx, 15*time.Second)

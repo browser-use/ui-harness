@@ -36,6 +36,7 @@ func TestRelay(t *testing.T) {
 
 func testRelay(t *testing.T, config Config, browser bool, wantModel, wantLevel string) {
 	t.Helper()
+	config.Model = selectedModel(config.Model)
 	if err := config.configureGemini(); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestConfigureGeminiThinkingLevel(t *testing.T) {
 		t.Run(tc.level, func(t *testing.T) {
 			t.Setenv("UIH_MODEL", tc.model)
 			t.Setenv("UIH_THINKING_LEVEL", tc.level)
-			var config Config
+			config := Config{Model: selectedModel("")}
 			if err := config.configureGemini(); err == nil || err.Error() != tc.wantError {
 				t.Fatalf("want %q, got %v", tc.wantError, err)
 			}

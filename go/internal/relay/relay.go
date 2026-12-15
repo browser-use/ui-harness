@@ -1,4 +1,4 @@
-// Package relay connects a Mac live session to Gemini Live.
+// Package relay connects a Mac live session to a model.
 package relay
 
 import (
@@ -31,6 +31,7 @@ type Config struct {
 	Token, ModelBase, Model, LogDir string
 	Scheduling                      string
 	ThinkingLevel                   string
+	ReasoningEffort                 string
 	modelKey                        string
 	modelToken                      string
 	eventFile                       *os.File
@@ -40,7 +41,8 @@ func CLI(args []string) int {
 	flags := flag.NewFlagSet("ui-harness relay", flag.ContinueOnError)
 	addr := flags.String("listen", ":8000", "HTTP listen address")
 	eventsPath := flags.String("events", "", "write relay events to a new JSONL file")
-	model := flags.String("model", DefaultModel, "Gemini Live model")
+	model := flags.String("model", DefaultModel, "model for the live session")
+	effort := flags.String("reasoning-effort", "low", "reasoning effort for gpt-6.1-terra")
 	scheduling := flags.String("scheduling", "", "test non-blocking results with INTERRUPT or WHEN_IDLE")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return 0
@@ -56,12 +58,15 @@ func CLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "UIH_RELAY_TOKEN is required")
 		return 2
 	}
-	config := Config{Token: token, Model: *model, Scheduling: *scheduling}
-	if err := config.configureGemini(); err != nil {
+	config := Config{Token: token, Model: selectedModel(*model), Scheduling: *scheduling, ReasoningEffort: *effort}
+	configure := config.configureModel
+	if config.Model == terraModel {
+		configure = config.configureTerra
+	} else if err := config.configureGemini(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	if err := config.configureModel(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
+	if err := configure(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -107,7 +112,7 @@ func CLI(args []string) int {
 }
 
 type clientFeatures struct {
-	browser, highlight, voice bool
+	browser, highlight, voice, save bool
 }
 
 func Handler(config Config) http.Handler {
@@ -139,6 +144,7 @@ func Handler(config Config) http.Handler {
 			browser:   r.Header.Get(livewire.BrowserHeader) == "1",
 			highlight: r.Header.Get(livewire.HighlightHeader) == "1",
 			voice:     r.Header.Get(livewire.VoiceHeader) == "1",
+			save:      r.Header.Get(livewire.SaveHeader) == "1",
 		}
 		if err := session(r.Context(), mac, config, features); err != nil {
 			_ = livewire.Write(r.Context(), mac, livewire.Message{Type: "error", Text: err.Error()})
@@ -165,7 +171,7 @@ func (l *eventLog) event(kind string, size int, calls []livewire.Call, results .
 			_ = json.Unmarshal(call.Args, &args)
 			// Log only declared scalar arguments. Never serialize arbitrary blobs or event bodies.
 			filtered := object{}
-			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary", "path_or_url", "w", "h", "label"} {
+			for _, key := range []string{"name", "x", "y", "text", "keys", "dx", "dy", "seconds", "summary", "path_or_url", "folder", "w", "h", "label"} {
 				switch value := args[key].(type) {
 				case string:
 					filtered[key] = l.secrets.Replace(value)
@@ -225,6 +231,9 @@ func session(ctx context.Context, mac *websocket.Conn, config Config, features c
 	events.event("session_start", 0, nil)
 	defer events.event("session_end", 0, nil)
 
+	if config.Model == terraModel {
+		return terraSession(ctx, mac, config, features, events)
+	}
 	model, err := dialGemini(ctx, config, features)
 	if err != nil {
 		events.event("model_setup_failed", 0, nil)

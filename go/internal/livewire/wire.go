@@ -21,15 +21,18 @@ const (
 	BrowserHeader   = "X-UIH-Live-Browser"
 	HighlightHeader = "X-UIH-Live-Highlight"
 	VoiceHeader     = "X-UIH-Live-Voice"
+	SaveHeader      = "X-UIH-Live-Save"
 )
 
 type Message struct {
-	Type    string   `json:"type"`
-	Data    []byte   `json:"data,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	Calls   []Call   `json:"calls,omitempty"`
-	Results []Result `json:"results,omitempty"`
-	IDs     []string `json:"ids,omitempty"`
+	Type      string   `json:"type"`
+	Data      []byte   `json:"data,omitempty"`
+	Text      string   `json:"text,omitempty"`
+	Calls     []Call   `json:"calls,omitempty"`
+	Results   []Result `json:"results,omitempty"`
+	IDs       []string `json:"ids,omitempty"`
+	DeferDone bool     `json:"defer_done,omitempty"`
+	Summary   string   `json:"summary,omitempty"`
 }
 
 type Call struct {

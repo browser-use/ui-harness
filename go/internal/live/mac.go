@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type desktop struct {
 	screenTarget bool
 	screenClick  bool
 	liveControls bool
+	canSave      bool
 	privacy      windowPrivacy // Used by startup and then by the frame capture worker.
 	runJXA       func(context.Context, string) ([]byte, error)
 }
@@ -42,7 +44,11 @@ func newDesktop(ctx context.Context, mac backend, runJXA func(context.Context, s
 	if err != nil {
 		return nil, err
 	}
-	desktop := &desktop{backend: mac, screenTarget: screenTarget, screenClick: screenClick, runJXA: runJXA}
+	canSave, err := mac.HasTool(ctx, "save_file")
+	if err != nil {
+		return nil, err
+	}
+	desktop := &desktop{backend: mac, screenTarget: screenTarget, screenClick: screenClick, canSave: canSave, runJXA: runJXA}
 	for _, tool := range []string{"live_start", "live_poll", "live_act", "live_finish", "live_play", "live_highlight"} {
 		ok, err := mac.HasTool(ctx, tool)
 		if err != nil {
@@ -258,10 +264,10 @@ func (mac *desktop) windowAt(ctx context.Context, x, y float64) (int32, error) {
 
 func (mac *desktop) execute(ctx context.Context, screen geometry, browser []string, call livewire.Call) (livewire.Output, error) {
 	var args struct {
-		Name, Text, Keys, Summary, Label string
-		PathOrURL                        string `json:"path_or_url"`
-		X, Y, DX, DY, W, H               *int
-		Seconds                          *float64
+		Name, Folder, Text, Keys, Summary, Label string
+		PathOrURL                                string `json:"path_or_url"`
+		X, Y, DX, DY, W, H                       *int
+		Seconds                                  *float64
 	}
 	if err := json.Unmarshal(call.Args, &args); err != nil {
 		return livewire.Output{}, errors.New("invalid tool arguments")
@@ -275,6 +281,8 @@ func (mac *desktop) execute(ctx context.Context, screen geometry, browser []stri
 	case "open_in_browser":
 		err := openInBrowser(ctx, browser, args.PathOrURL)
 		return livewire.Output{OK: err == nil}, err
+	case "save_file":
+		return mac.save(ctx, args.Name, args.Folder)
 	case "type_text", "press_keys":
 		pid, err := mac.target(ctx, nil)
 		if err != nil {
@@ -344,6 +352,20 @@ func (mac *desktop) execute(ctx context.Context, screen geometry, browser []stri
 		return livewire.Output{}, errors.New("unknown model tool")
 	}
 	return mac.input(ctx, native, mapped, out)
+}
+
+func (mac *desktop) save(ctx context.Context, name, folder string) (livewire.Output, error) {
+	if strings.HasPrefix(folder, "~/") || folder == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return livewire.Output{}, err
+		}
+		folder = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(folder, "~"), "/"))
+	}
+	if !filepath.IsAbs(folder) {
+		return livewire.Output{}, errors.New("save_file requires an absolute folder path or ~/ path")
+	}
+	return mac.input(ctx, "save_file", map[string]any{"name": name, "folder": filepath.Clean(folder)}, livewire.Output{})
 }
 
 func (mac *desktop) click(ctx context.Context, screen geometry, x, y int) (livewire.Output, error) {

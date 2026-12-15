@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 type options struct {
 	url, token, proxyToken, text string
+	saveName, saveFolder         string
 	fps                          float64
 	speech                       []utterance
 	timeline, frameStream        io.Writer
@@ -58,10 +60,11 @@ func (t *timeline) record(event timelineEvent) error {
 }
 
 type work struct {
-	call   livewire.Call
-	ctx    context.Context
-	cancel context.CancelFunc
-	output *livewire.Output
+	call      livewire.Call
+	ctx       context.Context
+	cancel    context.CancelFunc
+	output    *livewire.Output
+	deferDone bool
 }
 
 type session struct {
@@ -72,6 +75,7 @@ type session struct {
 	conn        *websocket.Conn
 	frameStream io.Writer
 	timeline    *timeline
+	replies     io.Writer
 	frames      sync.Mutex
 	screen      geometry
 	captured    time.Time
@@ -80,7 +84,7 @@ type session struct {
 	calls       map[string]context.CancelFunc
 }
 
-func runSession(ctx context.Context, mac *desktop, opts options, control *controls) error {
+func runSession(ctx context.Context, mac *desktop, opts options, control *controls, replies io.Writer) error {
 	header := opts.relayHeaders()
 	if len(opts.browser) != 0 {
 		header.Set(livewire.BrowserHeader, "1")
@@ -90,6 +94,9 @@ func runSession(ctx context.Context, mac *desktop, opts options, control *contro
 	}
 	if opts.voice {
 		header.Set(livewire.VoiceHeader, "1")
+	}
+	if mac.canSave {
+		header.Set(livewire.SaveHeader, "1")
 	}
 	conn, err := livewire.Dial(ctx, opts.url, header)
 	if err != nil {
@@ -103,6 +110,7 @@ func runSession(ctx context.Context, mac *desktop, opts options, control *contro
 		mac: mac, control: control, browser: opts.browser, conn: conn, calls: map[string]context.CancelFunc{}, refreshed: make(chan struct{}),
 		frameStream: opts.frameStream,
 		timeline:    &timeline{start: time.Now(), enc: json.NewEncoder(opts.timeline), tokens: []string{opts.token, opts.proxyToken}},
+		replies:     replies,
 	}
 	if opts.voice {
 		s.voice = &voiceOutput{mac: mac}
@@ -225,7 +233,7 @@ func (s *session) inputs(ctx context.Context, opts options, start time.Time) err
 		if err := waitUntil(ctx, start.Add(request.at)); err != nil {
 			return err
 		}
-		if err := s.sendSpeech(ctx, request.pcm); err != nil {
+		if err := s.sendSpeech(ctx, request); err != nil {
 			return err
 		}
 	}
@@ -233,18 +241,18 @@ func (s *session) inputs(ctx context.Context, opts options, start time.Time) err
 	return ctx.Err()
 }
 
-func (s *session) sendSpeech(ctx context.Context, pcm []byte) error {
-	if err := streamSpeech(ctx, pcm, func(msg livewire.Message) error { return s.send(ctx, msg) }); err != nil {
+func (s *session) sendSpeech(ctx context.Context, request utterance) error {
+	if err := streamSpeech(ctx, request.pcm, func(msg livewire.Message) error { return s.send(ctx, msg) }); err != nil {
 		return err
 	}
-	return s.endSpeech(ctx, "speech")
+	return s.endSpeech(ctx, "speech", request.text)
 }
 
-func (s *session) endSpeech(ctx context.Context, input string) error {
+func (s *session) endSpeech(ctx context.Context, input, transcript string) error {
 	if err := s.timeline.record(timelineEvent{Event: "request_end", Input: input}); err != nil {
 		return err
 	}
-	return s.send(ctx, livewire.Message{Type: "activity_end"})
+	return s.send(ctx, livewire.Message{Type: "activity_end", Text: transcript})
 }
 
 func (s *session) receive(ctx context.Context, batches chan<- []work) error {
@@ -273,7 +281,7 @@ func (s *session) receive(ctx context.Context, batches chan<- []work) error {
 				}
 				task, cancel := context.WithCancel(ctx)
 				s.calls[call.ID] = cancel
-				batch = append(batch, work{call: call, ctx: task, cancel: cancel})
+				batch = append(batch, work{call: call, ctx: task, cancel: cancel, deferDone: msg.DeferDone})
 			}
 			s.pending.Unlock()
 			select {
@@ -292,10 +300,16 @@ func (s *session) receive(ctx context.Context, batches chan<- []work) error {
 		case "error":
 			return errors.New(msg.Text)
 		case "model_audio", "model_interrupted", "model_turn_complete":
+			if msg.Type == "model_turn_complete" && msg.Text != "" {
+				_, _ = fmt.Fprintln(s.replies, redact(msg.Text, s.timeline.tokens...))
+			}
 			if s.voice != nil {
 				if err := s.voice.receive(ctx, msg); err != nil {
 					return err
 				}
+			}
+			if msg.Type == "model_turn_complete" && msg.Summary != "" {
+				return s.recordDone(msg.Summary)
 			}
 		default:
 			return errors.New("unexpected relay message")
@@ -362,7 +376,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 		}
 		if task.ctx.Err() == nil {
 			task.output = &out
-			if call.Name == "done" && out.OK {
+			if call.Name == "done" && out.OK && !task.deferDone {
 				done = true
 				break
 			}
@@ -380,7 +394,7 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 	for _, task := range batch {
 		if task.output != nil && task.ctx.Err() == nil {
 			results = append(results, livewire.Result{ID: task.call.ID, Name: task.call.Name, Response: *task.output})
-			if task.call.Name == "done" {
+			if task.call.Name == "done" && !task.deferDone {
 				summary = task.output.Summary
 			}
 		}
@@ -394,13 +408,18 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 		}
 	}
 	if summary != "" {
-		return true, s.timeline.record(timelineEvent{Event: "done", Summary: redact(summary, s.timeline.tokens...)})
+		return true, s.recordDone(summary)
 	}
 	return false, nil
 }
+
+func (s *session) recordDone(summary string) error {
+	return s.timeline.record(timelineEvent{Event: "done", Summary: redact(summary, s.timeline.tokens...)})
+}
+
 func toolName(name string) string {
 	switch name {
-	case "open_app", "open_in_browser", "click", "type_text", "press_keys", "scroll", "draw_highlight", "wait", "done":
+	case "open_app", "open_in_browser", "save_file", "click", "type_text", "press_keys", "scroll", "draw_highlight", "wait", "done":
 		return name
 	default:
 		return "unknown"
