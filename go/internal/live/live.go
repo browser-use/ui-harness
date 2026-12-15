@@ -299,6 +299,19 @@ func (s *session) receive(ctx context.Context, batches chan<- []work) error {
 			s.pending.Unlock()
 		case "error":
 			return errors.New(msg.Text)
+		case "task_report":
+			// A delegated desktop task finished mid-session (realtime voice
+			// path). Record its end on the timeline so the UI resolves now,
+			// without ending the session. Summary = done; Text = error reason.
+			if msg.Summary != "" {
+				if err := s.timeline.record(timelineEvent{Event: "done", Summary: redact(msg.Summary, s.timeline.tokens...)}); err != nil {
+					return err
+				}
+			} else if msg.Text != "" {
+				if err := s.timeline.record(timelineEvent{Event: "error", Error: redact(msg.Text, s.timeline.tokens...)}); err != nil {
+					return err
+				}
+			}
 		case "model_audio", "model_interrupted", "model_turn_complete":
 			if msg.Type == "model_turn_complete" && msg.Text != "" {
 				_, _ = fmt.Fprintln(s.replies, redact(msg.Text, s.timeline.tokens...))

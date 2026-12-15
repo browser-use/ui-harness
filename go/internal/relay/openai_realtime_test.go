@@ -274,6 +274,9 @@ func TestOpenAIRealtimeDelegation(t *testing.T) {
 	s.write(s.mac, livewire.Message{Type: "tool_results", Results: []livewire.Result{
 		{ID: "terra-call", Name: "open_app", Response: livewire.Output{OK: true}},
 	}})
+	if msg := s.macOutput("task_report"); msg.Summary != "Opened Notes." {
+		t.Fatalf("want a done task_report on the timeline, got %+v", msg)
+	}
 	s.modelInput(`"item":{"call_id":"voice-call","output":"Opened Notes.","type":"function_call_output"}`)
 	s.modelInput(`"type":"response.create"`)
 	s.write(s.model, object{"type": "response.created"})
@@ -342,6 +345,9 @@ func TestOpenAIRealtimeInterruptsDelegation(t *testing.T) {
 			if msg := s.macOutput("tool_cancel"); len(msg.IDs) != 1 || msg.IDs[0] != "terra-call" {
 				t.Fatalf("want cancellation of the outstanding Mac action, got %+v", msg)
 			}
+			if msg := s.macOutput("task_report"); msg.Text == "" {
+				t.Fatalf("want an error task_report for the interrupted task, got %+v", msg)
+			}
 			select {
 			case err := <-stopped:
 				if !errors.Is(err, context.Canceled) {
@@ -395,6 +401,9 @@ func TestOpenAIRealtimeDelegationTimeout(t *testing.T) {
 	s.write(s.mac, livewire.Message{Type: "tool_results", Results: []livewire.Result{
 		{ID: "terra-call", Name: "open_app", Response: livewire.Output{OK: true}},
 	}})
+	if msg := s.macOutput("task_report"); msg.Text != "The desktop task did not complete in time." {
+		t.Fatalf("want a timeout task_report on the timeline, got %+v", msg)
+	}
 	s.modelInput(`"item":{"call_id":"voice-call","output":"The desktop task did not complete in time.","type":"function_call_output"}`)
 	s.modelInput(`"type":"response.create"`)
 	s.write(s.model, object{"type": "response.created"})
@@ -525,7 +534,11 @@ func TestRealtimeTaskFailures(t *testing.T) {
 		{realtimeFunctionCall{Name: runComputerTask, CallID: "empty", Arguments: `{"task":" "}`}, "The computer task needs a non-empty task description."},
 		{realtimeFunctionCall{Name: runComputerTask, CallID: "failed", Arguments: `{"task":"Open Notes"}`}, "The computer task failed: Responses API HTTP 429"},
 	} {
-		item := task.run(run, test.call, nil)["item"].(object)
+		result := task.run(run, test.call, nil)
+		if !result.failed {
+			t.Errorf("want failed outcome for %q", test.want)
+		}
+		item := result.output["item"].(object)
 		if text, _ := item["output"].(string); !strings.HasPrefix(text, test.want) {
 			t.Errorf("want %q, got %+v", test.want, item)
 		}

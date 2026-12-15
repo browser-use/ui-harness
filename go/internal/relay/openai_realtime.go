@@ -301,10 +301,18 @@ type realtimeTask struct {
 	cancel   context.CancelFunc
 	messages chan livewire.Message
 	actions  chan livewire.Message
-	done     chan object
+	done     chan taskResult
 	frame    []byte
 	results  []livewire.Result
 	waiting  map[string]string
+}
+
+// taskResult carries a finished desktop task's function output for the model
+// plus a timeline-friendly outcome for the Mac (done, or error with a reason).
+type taskResult struct {
+	output  object
+	summary string
+	failed  bool
 }
 
 func (task realtimeTask) send(msg livewire.Message) error {
@@ -320,9 +328,10 @@ func realtimeFunctionOutput(callID, summary string) object {
 	return realtimeItem(object{"type": "function_call_output", "call_id": callID, "output": summary})
 }
 
-func (task realtimeTask) run(run realtimeTerraRunner, call realtimeFunctionCall, frame []byte) object {
+func (task realtimeTask) run(run realtimeTerraRunner, call realtimeFunctionCall, frame []byte) taskResult {
 	var args struct{ Task string }
 	summary := "The computer task needs a non-empty task description."
+	failed := true
 	switch {
 	case call.Name != runComputerTask:
 		summary = "Unsupported function. Use run_computer_task for desktop requests."
@@ -340,9 +349,10 @@ func (task realtimeTask) run(run realtimeTerraRunner, call realtimeFunctionCall,
 			summary = "The desktop session ended without reporting a result."
 		default:
 			summary = strings.TrimSpace(reply)
+			failed = false
 		}
 	}
-	return realtimeFunctionOutput(call.CallID, summary)
+	return taskResult{output: realtimeFunctionOutput(call.CallID, summary), summary: summary, failed: failed}
 }
 
 func openAIRealtimeSession(ctx context.Context, mac *websocket.Conn, config Config, features clientFeatures, events *eventLog) error {
@@ -552,7 +562,19 @@ func bridgeOpenAIRealtime(ctx context.Context, mac, model *websocket.Conn, event
 				}
 			}
 			task = realtimeTask{}
-			if err := livewire.Write(ctx, model, result); err != nil {
+			// Report the task end to the Mac timeline so the app's activity
+			// indicator resolves now, before the spoken summary. Summary set =
+			// done; Text set = error (reason).
+			report := livewire.Message{Type: "task_report"}
+			if result.failed {
+				report.Text = result.summary
+			} else {
+				report.Summary = result.summary
+			}
+			if err := livewire.Write(ctx, mac, report); err != nil {
+				return err
+			}
+			if err := livewire.Write(ctx, model, result.output); err != nil {
 				return err
 			}
 		}
@@ -569,7 +591,7 @@ func bridgeOpenAIRealtime(ctx context.Context, mac, model *websocket.Conn, event
 			taskCtx, stopTask := context.WithTimeout(ctx, taskLimit)
 			task = realtimeTask{
 				ctx: taskCtx, cancel: stopTask, messages: make(chan livewire.Message),
-				actions: make(chan livewire.Message), done: make(chan object, 1),
+				actions: make(chan livewire.Message), done: make(chan taskResult, 1),
 			}
 			starting, initial := task, frame
 			events.event("realtime_computer_task", 0, nil)
