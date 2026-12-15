@@ -241,7 +241,7 @@ func TestDelegatedTerraReturnsItsReply(t *testing.T) {
 	api := newTerraAPI(Config{ModelBase: provider.URL}, clientFeatures{})
 	input := terraInput{frame: []byte("screen"), frames: 1, utterances: []string{"Read the title"}}
 	events := &eventLog{enc: json.NewEncoder(io.Discard), start: time.Now(), secrets: strings.NewReplacer()}
-	summary, err := api.drive(ctx, nil, events, nil, nil, &input, true)
+	summary, err := api.drive(ctx, events, nil, nil, &input, true, nil)
 	if err != nil || summary != "The title is Notes." {
 		t.Fatalf("delegated Terra reply = %q, err = %v", summary, err)
 	}

@@ -290,13 +290,14 @@ func terraSession(ctx context.Context, mac *websocket.Conn, config Config, featu
 	}()
 
 	var input terraInput
-	_, sessionErr = newTerraAPI(config, features).drive(ctx, mac, events, messages, readErr, &input, false)
+	send := func(msg livewire.Message) error { return livewire.Write(ctx, mac, msg) }
+	_, sessionErr = newTerraAPI(config, features).drive(ctx, events, messages, readErr, &input, false, send)
 	return sessionErr
 }
 
 // drive runs the Responses tool loop. A delegated task returns its first final
 // reply to the caller so that the voice session stays open.
-func (api terraAPI) drive(ctx context.Context, mac *websocket.Conn, events *eventLog, messages <-chan livewire.Message, readErr <-chan error, input *terraInput, singleTask bool) (string, error) {
+func (api terraAPI) drive(ctx context.Context, events *eventLog, messages <-chan livewire.Message, readErr <-chan error, input *terraInput, singleTask bool, send func(livewire.Message) error) (string, error) {
 	var previousID string
 	var pending <-chan terraReply
 	for {
@@ -311,15 +312,6 @@ func (api terraAPI) drive(ctx context.Context, mac *websocket.Conn, events *even
 		case err := <-readErr:
 			return "", err
 		case msg := <-messages:
-			if singleTask && msg.Type == "activity_end" {
-				// The outer voice session owns speech. A transcript here
-				// must never become another desktop task.
-				input.speaking = false
-				continue
-			}
-			if singleTask && msg.Type == "text" {
-				continue
-			}
 			if err := input.receive(msg); err != nil {
 				return "", err
 			}
@@ -343,7 +335,7 @@ func (api terraAPI) drive(ctx context.Context, mac *websocket.Conn, events *even
 					msg.Summary = input.doneSummary
 				}
 				input.doneSummary = ""
-				if err := livewire.Write(ctx, mac, msg); err != nil {
+				if err := send(msg); err != nil {
 					return "", err
 				}
 				if msg.Summary != "" {
@@ -359,7 +351,7 @@ func (api terraAPI) drive(ctx context.Context, mac *websocket.Conn, events *even
 				input.waiting[call.ID] = call.Name
 			}
 			events.event("tool_calls", size, reply.calls)
-			if err := livewire.Write(ctx, mac, livewire.Message{Type: "tool_calls", Calls: reply.calls, DeferDone: true}); err != nil {
+			if err := send(livewire.Message{Type: "tool_calls", Calls: reply.calls, DeferDone: true}); err != nil {
 				return "", err
 			}
 		}
