@@ -42,7 +42,7 @@ esac
 umask 077
 mkdir -p "$out"
 out=$(CDPATH= cd -- "$out" && pwd)
-for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json; do
+for name in timeline.jsonl relay-events.jsonl observations.jsonl screen.mov relay.log recording.log check.json chrome.log chrome-profile chrome-tab.json desktop-fish.log; do
     if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
         printf 'Output already exists: %s\n' "$out/$name" >&2
         exit 1
@@ -79,12 +79,13 @@ if [ -d "$textedit_prefs" ]; then
     textedit_domain="$textedit_prefs/com.apple.TextEdit"
 fi
 textedit_defaults() {
-    action=$1
+    defaults_action=$1
     shift
-    aqua /usr/bin/defaults "$action" "$textedit_domain" "$@"
+    LC_ALL=C aqua /usr/bin/defaults "$defaults_action" "$textedit_domain" "$@"
 }
 
-aqua /usr/bin/osascript -l JavaScript >/dev/null <<'JXA'
+quit_textedit() {
+    aqua /usr/bin/osascript -l JavaScript >/dev/null <<'JXA'
 ObjC.import('AppKit');
 function textEditApps() {
     return $.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.apple.TextEdit');
@@ -111,13 +112,69 @@ if (!waitForQuit(3000)) {
     }
 }
 JXA
-rm -f "$HOME/Desktop/fish.html"
+}
+
+set_textedit_pref() {
+    key=$1
+    case $2 in
+        -bool) expected=0; expected_type='Type is boolean' ;;
+        -string) expected=$3; expected_type='Type is string' ;;
+    esac
+    if prior=$(textedit_defaults read "$key" 2>&1); then
+        case $(textedit_defaults read-type "$key") in
+            'Type is boolean')
+                prior_type=-bool
+                case $prior in
+                    0) prior=false ;;
+                    1) prior=true ;;
+                    *) printf 'Could not read TextEdit preference %s as a boolean.\n' "$key" >&2; return 1 ;;
+                esac ;;
+            'Type is integer') prior_type=-int ;;
+            'Type is string') prior_type=-string ;;
+            *) printf 'Could not back up the type of TextEdit preference %s.\n' "$key" >&2; return 1 ;;
+        esac
+    else
+        case $prior in
+            *'does not exist'*) prior_type=unset; prior= ;;
+            *) printf 'Could not read TextEdit preference %s\n%s\n' "$key" "$prior" >&2; return 1 ;;
+        esac
+    fi
+    printf '%s\n%s' "$prior_type" "$prior" >"$prefs_backup/$key"
+    if ! textedit_defaults write "$key" "$2" "$3" ||
+        ! actual=$(textedit_defaults read "$key") || [ "$actual" != "$expected" ] ||
+        ! actual_type=$(textedit_defaults read-type "$key") || [ "$actual_type" != "$expected_type" ]; then
+        printf 'Could not set and verify TextEdit preference %s in %s (expected %s).\n' \
+            "$key" "$textedit_domain" "$3" >&2
+        return 1
+    fi
+}
+
+restore_textedit_pref() {
+    saved=$1
+    key=${saved##*/}
+    {
+        IFS= read -r prior_type || return 1
+        prior=$(cat) || return 1
+    } <"$saved"
+    if [ "$prior_type" = unset ]; then
+        if actual=$(textedit_defaults read "$key" 2>&1); then
+            textedit_defaults delete "$key"
+        else
+            case $actual in
+                *'does not exist'*) return 0 ;;
+                *) printf '%s\n' "$actual" >&2; return 1 ;;
+            esac
+        fi
+    else
+        textedit_defaults write "$key" "$prior_type" "$prior"
+    fi
+}
 
 relay_pid=
 demo_pid=
 chrome_pid=
-restore_rich_text=0
-restore_save_directory=0
+textedit_started=0
+prefs_backup=
 cleanup() {
     status=$?
     trap - 0
@@ -134,19 +191,18 @@ cleanup() {
         kill -TERM "$relay_pid" 2>/dev/null || :
         wait "$relay_pid" 2>/dev/null || :
     fi
-    if [ "$restore_rich_text" = 1 ]; then
-        if [ "$prior_rich_text" = unset ]; then
-            textedit_defaults delete RichText || status=1
-        else
-            textedit_defaults write RichText -bool "$prior_rich_text" || status=1
-        fi
+    if [ "$textedit_started" = 1 ]; then
+        quit_textedit || status=1
     fi
-    if [ "$restore_save_directory" = 1 ]; then
-        if [ "$save_directory_was_set" = 1 ]; then
-            textedit_defaults write NSNavLastRootDirectory -string "$prior_save_directory" || status=1
-        else
-            textedit_defaults delete NSNavLastRootDirectory || status=1
-        fi
+    if [ -n "$prefs_backup" ]; then
+        for saved in "$prefs_backup"/*; do
+            [ -f "$saved" ] || continue
+            if ! restore_textedit_pref "$saved"; then
+                printf 'Could not restore TextEdit preference %s.\n' "${saved##*/}" >&2
+                status=1
+            fi
+        done
+        rm -rf "$prefs_backup"
     fi
     printf '%s\n' "$out"
     exit "$status"
@@ -156,30 +212,14 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Start TextEdit in plain-text mode so the model can save real HTML.
-if prior_rich_text=$(textedit_defaults read RichText 2>/dev/null); then
-    case $prior_rich_text in
-        0) prior_rich_text=false ;;
-        1) prior_rich_text=true ;;
-        *) echo "Could not read TextEdit's RichText setting as a boolean." >&2; exit 1 ;;
-    esac
-else
-    prior_rich_text=unset
-fi
-restore_rich_text=1
-textedit_defaults write RichText -bool false
-
-# AppKit may choose a more recent location or iCloud instead of this default.
-save_directory_was_set=0
-if prior_save_directory=$(textedit_defaults read NSNavLastRootDirectory 2>/dev/null); then
-    save_directory_was_set=1
-fi
-if [ "$save_directory_was_set" = 0 ] ||
-    [ "$(textedit_defaults read-type NSNavLastRootDirectory)" = 'Type is string' ]; then
-    if textedit_defaults write NSNavLastRootDirectory -string "$HOME/Desktop"; then
-        restore_save_directory=1
-    fi
-fi
+quit_textedit
+prefs_backup=$(mktemp -d)
+set_textedit_pref RichText -bool false
+set_textedit_pref RichTextWithGraphics -bool false
+set_textedit_pref AddExtensionToNewPlainTextFiles -bool false
+set_textedit_pref NSNavLastRootDirectory -string "$HOME/Desktop"
+set_textedit_pref NSNavLastCurrentDirectoryForOpen -string "$HOME/Desktop"
+rm -f "$HOME/Desktop/fish.html"
 
 if [ -n "$port" ]; then
     UIH_MODEL_TOKEN_FILE="${UIH_MODEL_TOKEN_FILE:-}" \
@@ -198,7 +238,7 @@ fi
 
 mkdir "$out/chrome-profile"
 # Chrome selects a free port and records it in its private profile.
-set -- "$chrome" "--user-data-dir=$out/chrome-profile" --no-first-run \
+set -- "$chrome" "--user-data-dir=$out/chrome-profile" --no-first-run --disable-notifications \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=0
 "$@" about:blank >"$out/chrome.log" 2>&1 &
 chrome_pid=$!
@@ -231,6 +271,9 @@ read -r chrome_port < "$out/chrome-profile/DevToolsActivePort"
 UIH_LIVE_BROWSER=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")
 UIH_LIVE_BROWSER_PID=$chrome_pid
 export UIH_LIVE_BROWSER UIH_LIVE_BROWSER_PID
+
+textedit_started=1
+aqua /usr/bin/open -F -b com.apple.TextEdit
 
 python3 "$root/tools/live-demo.py" run "$out" "$limit" "$chrome_port" "$root/ui-harness" live \
     --speak "Make a simple one-page fish-themed website in TextEdit, save it as fish.html on the Desktop and open it in Chrome." \

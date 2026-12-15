@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -26,6 +27,30 @@ HTML_TAGS = NAME_TAGS | {"html", "head", "body", "main", "title", "style", "div"
 
 def fish_path():
     return Path.home() / "Desktop" / "fish.html"
+
+
+def log_missing_fish(out):
+    target = fish_path()
+    if target.exists():
+        return
+    with (out / "desktop-fish.log").open("x", encoding="utf-8") as log:
+        print(f"{target} is missing.", file=log)
+        try:
+            entries = sorted(path for path in target.parent.iterdir() if path.name.startswith("fish"))
+        except OSError as exc:
+            print(f"Could not list Desktop: {exc}", file=log)
+            return
+        if not entries:
+            print("No fish* entries on the Desktop.", file=log)
+        for path in entries:
+            try:
+                info = path.lstat()
+                print(f"{path.name!r} ({info.st_size} bytes)", file=log)
+                if path.name.startswith("fish.") and stat.S_ISREG(info.st_mode):
+                    with path.open("rb") as saved:
+                        print(f"  First 200 bytes: {saved.read(200)!r}", file=log)
+            except OSError as exc:
+                print(f"Could not inspect {path.name!r}: {exc}", file=log)
 
 
 def chrome_url(port, timeout=3):
@@ -130,6 +155,10 @@ def run(out, limit, chrome_port, command):
                 recording.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 stop_process(recording)
+            try:
+                log_missing_fish(out)
+            except OSError as exc:
+                print(f"Could not log Desktop save diagnostics: {exc}", file=sys.stderr)
         # The launcher shuts down this Chrome instance after we return.
         url, error = chrome_url(chrome_port)
         (out / "chrome-tab.json").write_text(json.dumps({"url": url, "error": error}) + "\n", encoding="utf-8")
