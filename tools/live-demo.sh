@@ -117,7 +117,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ -n "$port" ]; then
-    "$root/ui-harness" relay --listen "127.0.0.1:$port" >"$out/relay.log" 2>&1 &
+    UIH_MODEL_TOKEN_FILE="${UIH_MODEL_TOKEN_FILE:-}" \
+        "$root/ui-harness" relay --listen "127.0.0.1:$port" >"$out/relay.log" 2>&1 &
     relay_pid=$!
     attempts=0
     until curl --noproxy '*' -fsS --max-time 1 "$UIH_RELAY_URL/healthz" >/dev/null 2>&1; do

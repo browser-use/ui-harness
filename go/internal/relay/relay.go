@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -30,6 +31,7 @@ type Config struct {
 	Token, ModelBase, Model, LogDir string
 	Scheduling                      string
 	modelKey                        string
+	modelToken                      string
 }
 
 func CLI(args []string) int {
@@ -51,8 +53,8 @@ func CLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "UIH_RELAY_TOKEN is required")
 		return 2
 	}
-	base, key, err := modelCredentials(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"))
-	if err != nil {
+	config := Config{Token: token, Model: *model, Scheduling: *scheduling}
+	if err := config.configureModel(os.Getenv("UIH_MODEL_BASE"), os.Getenv("UIH_MODEL_KEY_FILE"), os.Getenv("UIH_MODEL_TOKEN_FILE")); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -63,7 +65,7 @@ func CLI(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	config := Config{Token: token, ModelBase: base, Model: *model, LogDir: filepath.Join(home, "relay-logs"), Scheduling: *scheduling, modelKey: key}
+	config.LogDir = filepath.Join(home, "relay-logs")
 	server := &http.Server{
 		Addr: *addr, ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -175,6 +177,9 @@ func session(ctx context.Context, mac *websocket.Conn, config Config, features c
 	secrets := []string{config.Token, "[redacted]"}
 	if config.modelKey != "" {
 		secrets = append(secrets, config.modelKey, "[redacted]")
+	}
+	if config.modelToken != "" {
+		secrets = append(secrets, url.QueryEscape(config.modelToken), "[redacted]", config.modelToken, "[redacted]")
 	}
 	events := &eventLog{enc: json.NewEncoder(file), start: time.Now(), secrets: strings.NewReplacer(secrets...)}
 	events.event("session_start", 0, nil)

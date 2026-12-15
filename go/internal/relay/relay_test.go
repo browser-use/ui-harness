@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,18 +19,27 @@ import (
 )
 
 func TestRelay(t *testing.T) {
-	t.Run("integration", func(t *testing.T) { testRelay(t, "", false) })
-	t.Run("direct", func(t *testing.T) { testRelay(t, "test-gemini-key", true) })
+	t.Run("integration", func(t *testing.T) { testRelay(t, Config{}, false) })
+	t.Run("API key", func(t *testing.T) { testRelay(t, Config{modelKey: "test-gemini-key"}, true) })
+	t.Run("ephemeral token", func(t *testing.T) {
+		testRelay(t, Config{modelToken: "auth_tokens/test+token&more=1"}, true)
+	})
 }
 
-func testRelay(t *testing.T, modelKey string, browser bool) {
+func testRelay(t *testing.T, config Config, browser bool) {
 	t.Helper()
 	const token = "test-relay-token"
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	directions := make(chan json.RawMessage, 8)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != geminiPath || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Goog-Api-Key") != modelKey {
+		path := geminiPath
+		query := ""
+		if config.modelToken != "" {
+			path += "Constrained"
+			query = "access_token=auth_tokens%2Ftest%2Btoken%26more%3D1"
+		}
+		if r.URL.Path != path || r.URL.RawQuery != query || r.Header.Get("Authorization") != "" || r.Header.Get("X-Goog-Api-Key") != config.modelKey {
 			http.Error(w, "incorrect model route", http.StatusBadRequest)
 			return
 		}
@@ -53,7 +63,7 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 			}
 			directions <- raw
 		}
-		call := livewire.Call{ID: "model-call", Name: "type_text", Args: json.RawMessage(`{"text":"hello test-relay-token ` + modelKey + `","audio":"DO_NOT_LOG"}`)}
+		call := livewire.Call{ID: "model-call", Name: "type_text", Args: json.RawMessage(`{"text":"hello test-relay-token ` + config.modelKey + " " + config.modelToken + " " + r.URL.RequestURI() + `","audio":"DO_NOT_LOG"}`)}
 		event := object{"toolCall": object{"functionCalls": []livewire.Call{call}}}
 		if livewire.Write(ctx, conn, event) != nil {
 			return
@@ -73,10 +83,11 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 	defer provider.Close()
 
 	logs := t.TempDir()
-	server := httptest.NewServer(Handler(Config{
-		Token: token, ModelBase: "ws" + strings.TrimPrefix(provider.URL, "http"),
-		Model: "gemini-test", LogDir: logs, modelKey: modelKey,
-	}))
+	config.Token = token
+	config.ModelBase = "ws" + strings.TrimPrefix(provider.URL, "http")
+	config.Model = "gemini-test"
+	config.LogDir = logs
+	server := httptest.NewServer(Handler(config))
 	defer server.Close()
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + livewire.Path
 	resp, err := http.Get(server.URL + "/healthz")
@@ -182,7 +193,7 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{token, modelKey, "DO_NOT_LOG", "bWFjIGRlc2t0b3A=", "bWFjIHNwZWVjaA==", "bW9kZWwgc291bmQ="} {
+	for _, forbidden := range []string{token, config.modelKey, config.modelToken, url.QueryEscape(config.modelToken), "DO_NOT_LOG", "bWFjIGRlc2t0b3A=", "bWFjIHNwZWVjaA==", "bW9kZWwgc291bmQ="} {
 		if forbidden != "" && strings.Contains(string(log), forbidden) {
 			t.Fatalf("found private content in session log")
 		}
@@ -194,34 +205,66 @@ func testRelay(t *testing.T, modelKey string, browser bool) {
 	}
 }
 
-func TestModelCredentials(t *testing.T) {
-	key := filepath.Join(t.TempDir(), "key")
+func TestModelTokenDialError(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, r.URL.String(), http.StatusForbidden)
+	}))
+	defer provider.Close()
+	config := Config{ModelBase: "ws" + strings.TrimPrefix(provider.URL, "http"), modelToken: "auth_tokens/test+token"}
+	conn, err := dialGemini(t.Context(), config, clientFeatures{})
+	if conn != nil {
+		_ = conn.CloseNow()
+	}
+	if err == nil || err.Error() != "WebSocket upgrade HTTP 403" {
+		t.Fatal("expected a sanitized handshake error")
+	}
+}
+
+func TestConfigureModel(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
 	if err := os.WriteFile(key, []byte("test-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	public := filepath.Join(dir, "public")
+	if err := os.WriteFile(public, []byte("test-token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	multiple := filepath.Join(dir, "multiple")
+	if err := os.WriteFile(multiple, []byte("first\nsecond\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, base, path, wantBase, wantKey string
+		name, base, keyFile, tokenFile, wantBase, wantKey, wantToken string
 	}{
 		{name: "default integration", wantBase: DefaultBase},
 		{name: "explicit exe.dev integration", base: "wss://gemini-voice.int.exe.xyz", wantBase: "wss://gemini-voice.int.exe.xyz"},
 		{name: "custom integration", base: "wss://integration.example", wantBase: "wss://integration.example"},
-		{name: "default direct", path: key, wantBase: directBase, wantKey: "test-key"},
-		{name: "explicit direct", base: directBase + "/", path: key, wantBase: directBase, wantKey: "test-key"},
-		{name: "unsafe origin", base: DefaultBase, path: key},
-		{name: "missing file", path: key + ".missing"},
-		{name: "directory", path: filepath.Dir(key)},
+		{name: "default direct", keyFile: key, wantBase: directBase, wantKey: "test-key"},
+		{name: "explicit direct", base: directBase + "/", keyFile: key, wantBase: directBase, wantKey: "test-key"},
+		{name: "unsafe key origin", base: DefaultBase, keyFile: key},
+		{name: "missing key file", keyFile: key + ".missing"},
+		{name: "key directory", keyFile: dir},
+		{name: "public key file", keyFile: public},
+		{name: "default token", tokenFile: token, wantBase: directBase, wantToken: "test-token"},
+		{name: "explicit token", base: directBase + "/", tokenFile: token, wantBase: directBase, wantToken: "test-token"},
+		{name: "unsafe token origin", base: DefaultBase, tokenFile: token},
+		{name: "both files", keyFile: key, tokenFile: token},
+		{name: "missing token file", tokenFile: token + ".missing"},
+		{name: "token directory", tokenFile: dir},
+		{name: "public token file", tokenFile: public},
+		{name: "multiple tokens", tokenFile: multiple},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base, gotKey, err := modelCredentials(tc.base, tc.path)
-			if base != tc.wantBase || gotKey != tc.wantKey || (err != nil) != (tc.wantBase == "") {
+			var config Config
+			err := config.configureModel(tc.base, tc.keyFile, tc.tokenFile)
+			if config.ModelBase != tc.wantBase || config.modelKey != tc.wantKey || config.modelToken != tc.wantToken || (err != nil) != (tc.wantBase == "") {
 				t.Fatalf("unexpected credentials result for %s", tc.name)
 			}
 		})
-	}
-	if err := os.Chmod(key, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := modelCredentials("", key); err == nil {
-		t.Fatal("accepted a key file with mode 0644")
 	}
 }

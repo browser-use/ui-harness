@@ -8,11 +8,13 @@ ui-harness relay
 
 The relay serves `GET /healthz` and accepts one authenticated WebSocket at `/v1/live`. It uses `gemini-3.1-flash-live-preview` by default. Use `--model gemini-4-live --scheduling WHEN_IDLE` to try Gemini 4 with non-blocking tool results. Set `UIH_MODEL_BASE` to override the default integration at `wss://gemini-voice.int.exe.xyz`. The integration handles model credentials.
 
-To run the relay directly on the Mac, store the Gemini API key in a regular file with mode `0600` and export `UIH_MODEL_KEY_FILE` with its path. This mode uses `wss://generativelanguage.googleapis.com` by default. If you set `UIH_MODEL_BASE` explicitly in direct mode, use that URL. The relay sends the key in the `x-goog-api-key` handshake header.
+To run the relay directly on the Mac with a Gemini Live ephemeral token, mint the token on another machine via `POST /v1beta/auth_tokens` without locking the setup. Store the returned token on the Mac in a regular file with mode `0600`, with one token per file. Export `UIH_MODEL_TOKEN_FILE` with the file path. The relay sends the token as the `access_token` query parameter on the constrained Gemini Live WebSocket and sends its usual setup message. If the token expires or runs out of uses, replace the file and restart the relay.
+
+For direct authentication with a Gemini API key, store the key in a regular file with mode `0600` and export `UIH_MODEL_KEY_FILE` with its path. The relay sends the key in the `x-goog-api-key` handshake header. Set only one of `UIH_MODEL_TOKEN_FILE` and `UIH_MODEL_KEY_FILE`. Both direct modes use `wss://generativelanguage.googleapis.com`. If you set `UIH_MODEL_BASE` explicitly in direct mode, use that URL.
 
 ## Relay on a remote VM
 
-On the exe.dev VM, store the shared relay token in a private file at `~/.uih-relay-token` and listen on a port in the range 3000–9999. Leave `UIH_MODEL_KEY_FILE` unset so the integration supplies the model credentials.
+On the exe.dev VM, store the shared relay token in a private file at `~/.uih-relay-token` and listen on a port in the range 3000–9999. Leave `UIH_MODEL_TOKEN_FILE` and `UIH_MODEL_KEY_FILE` unset so the integration supplies the model credentials.
 
 ```sh
 export UIH_RELAY_TOKEN="$(cat ~/.uih-relay-token)"
@@ -66,7 +68,7 @@ The timeline records request endings, the first model call, tool latencies, and 
 
 ## Fish demo on the Mac
 
-Run from a checkout in the logged-in desktop session with Python 3 and Google Chrome in `/Applications`. The demo uses `BH_COMPUTER_USE_COMMAND` as supplied, with the optional Mac Tools build run separately. Give the terminal Screen Recording access and allow it to control TextEdit and System Events when macOS asks. Set `UIH_MODEL_KEY_FILE` for a direct connection or configure the integration as above. Before recording, the demo checks for unsaved TextEdit documents other than `~/Desktop/fish.html` and stops if it finds any. It then quits TextEdit, deletes `~/Desktop/fish.html`, and hides other apps except Finder.
+Run from a checkout in the logged-in desktop session with Python 3 and Google Chrome in `/Applications`. The demo uses `BH_COMPUTER_USE_COMMAND` as supplied, with the optional Mac Tools build run separately. Give the terminal Screen Recording access and allow it to control TextEdit and System Events when macOS asks. Set `UIH_MODEL_TOKEN_FILE` or `UIH_MODEL_KEY_FILE` for a direct connection, or configure the integration as above. Before recording, the demo checks for unsaved TextEdit documents other than `~/Desktop/fish.html` and stops if it finds any. It then quits TextEdit, deletes `~/Desktop/fish.html`, and hides other apps except Finder.
 
 ```sh
 tools/live-demo.sh --timeout 180 ~/fish-demo

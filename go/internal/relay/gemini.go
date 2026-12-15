@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,21 +21,31 @@ const (
 	geminiPath   = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 )
 
-func modelCredentials(base, path string) (string, string, error) {
-	if path == "" {
+func (c *Config) configureModel(base, keyFile, tokenFile string) error {
+	if keyFile != "" && tokenFile != "" {
+		return errors.New("set only one of UIH_MODEL_KEY_FILE and UIH_MODEL_TOKEN_FILE")
+	}
+	if keyFile == "" && tokenFile == "" {
 		if base == "" {
 			base = DefaultBase
 		}
-		return base, "", nil
+		c.ModelBase = base
+		return nil
+	}
+	path, env, credential, secret := keyFile, "UIH_MODEL_KEY_FILE", "API key", &c.modelKey
+	if tokenFile != "" {
+		path, env, credential, secret = tokenFile, "UIH_MODEL_TOKEN_FILE", "ephemeral token", &c.modelToken
 	}
 	if base != "" && strings.TrimRight(base, "/") != directBase {
-		return "", "", errors.New("with UIH_MODEL_KEY_FILE, UIH_MODEL_BASE must be " + directBase)
+		return errors.New("with " + env + ", UIH_MODEL_BASE must be " + directBase)
 	}
-	key, err := livewire.ReadSecretFile(path, "UIH_MODEL_KEY_FILE", "API key")
+	value, err := livewire.ReadSecretFile(path, env, credential)
 	if err != nil {
-		return "", "", err
+		return err
 	}
-	return directBase, key, nil
+	c.ModelBase = directBase
+	*secret = value
+	return nil
 }
 
 type object = map[string]any
@@ -101,10 +112,13 @@ type geminiEvent struct {
 
 func dialGemini(ctx context.Context, config Config, features clientFeatures) (*websocket.Conn, error) {
 	var header http.Header
-	if config.modelKey != "" {
+	endpoint := strings.TrimRight(config.ModelBase, "/") + geminiPath
+	if config.modelToken != "" {
+		endpoint += "Constrained?access_token=" + url.QueryEscape(config.modelToken)
+	} else if config.modelKey != "" {
 		header = http.Header{"X-Goog-Api-Key": {config.modelKey}}
 	}
-	conn, err := livewire.Dial(ctx, strings.TrimRight(config.ModelBase, "/")+geminiPath, header)
+	conn, err := livewire.Dial(ctx, endpoint, header)
 	if err != nil {
 		return nil, err
 	}
