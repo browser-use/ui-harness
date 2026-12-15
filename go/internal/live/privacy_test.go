@@ -20,15 +20,74 @@ const finderWindow = `{"owner":"Finder","pid":12,"layer":0,"bounds":{"width_poin
 const finderWindows = `[` + finderWindow + `]`
 
 func TestPrivacyCheckFlags(t *testing.T) {
+	t.Setenv(noPrivacyMaskEnv, "1")
 	t.Setenv(livewire.TokenEnv, "")
 	t.Setenv(livewire.URLenv, "")
 	t.Setenv(proxyTokenFileEnv, "missing-proxy-token")
 	t.Setenv("UIH_LIVE_BROWSER", `["/path/to/Google Chrome"]`)
 	t.Setenv("UIH_LIVE_BROWSER_PID", "42")
 	opts, path, err := parse([]string{"--privacy-check"})
-	if err != nil || path != "" || !opts.privacyCheck || opts.chromePID != 42 {
-		t.Fatalf("privacy-check flags: report mode %v, Chrome PID %d, timeline %q, error %v",
-			opts.privacyCheck, opts.chromePID, path, err)
+	if err != nil || path != "" || !opts.privacyCheck || opts.noPrivacyMask || opts.chromePID != 42 {
+		t.Fatalf("privacy-check flags: report mode %v, raw mode %v, Chrome PID %d, timeline %q, error %v",
+			opts.privacyCheck, opts.noPrivacyMask, opts.chromePID, path, err)
+	}
+}
+
+func TestPrivacyMaskOptOut(t *testing.T) {
+	t.Setenv(livewire.TokenEnv, "test")
+	t.Setenv(proxyTokenFileEnv, "")
+	t.Setenv("UIH_LIVE_BROWSER", "")
+	t.Setenv("UIH_LIVE_BROWSER_PID", "")
+	var screenshot bytes.Buffer
+	white := image.NewRGBA(image.Rect(0, 0, 640, 400))
+	draw.Draw(white, white.Bounds(), image.White, image.Point{}, draw.Src)
+	if err := jpeg.Encode(&screenshot, white, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, value string
+		raw         bool
+	}{
+		{name: "default"},
+		{name: "raw", value: "1", raw: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(noPrivacyMaskEnv, tc.value)
+			opts, _, err := parse([]string{"--text", "test", "--relay-url", "http://localhost"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			windows := `[{"owner":"Unknown App","layer":5,"bounds":{"width_points":100,"height_points":100}}]`
+			mac := &desktop{backend: &fakeMac{jpeg: screenshot.Bytes()}, privacy: opts.windowPrivacy(""),
+				runJXA: func(context.Context, string) ([]byte, error) {
+					if tc.raw {
+						t.Fatal("raw capture queried the window list")
+					}
+					return []byte(windows), nil
+				}}
+			data, _, err := mac.capture(t.Context())
+			if err != nil || bytes.Equal(data, screenshot.Bytes()) != tc.raw {
+				t.Fatalf("overlay capture: original JPEG %v, error %v", bytes.Equal(data, screenshot.Bytes()), err)
+			}
+			windows = strings.Replace(windows, `"layer":5`, `"layer":0`, 1)
+			report, err := mac.prepareWindows(t.Context())
+			if tc.raw {
+				if err != nil || report.Verdict != "WOULD STREAM" {
+					t.Fatalf("raw preflight: %+v, %v", report, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "Unknown App") || report.Verdict != "WOULD REFUSE" {
+				t.Fatalf("default preflight: %+v, %v", report, err)
+			}
+			mac.privacy.checked = time.Time{}
+			data, _, err = mac.capture(t.Context())
+			if tc.raw {
+				if err != nil || !bytes.Equal(data, screenshot.Bytes()) {
+					t.Fatalf("raw capture with an unknown app: got %d bytes, error %v", len(data), err)
+				}
+			} else if data != nil || err == nil || !strings.Contains(err.Error(), "Unknown App") {
+				t.Fatalf("default capture with an unknown app: got %d bytes, error %v", len(data), err)
+			}
+		})
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 )
 
 const proxyTokenFileEnv = "UIH_PROXY_TOKEN_FILE"
+const noPrivacyMaskEnv = "UIH_NO_PRIVACY_MASK"
 
 func CLI(args []string, computerCommand string) int {
 	opts, path, err := parse(args)
@@ -113,6 +114,7 @@ func parse(args []string) (options, string, error) {
 		err := opts.parseBrowser()
 		return opts, "", err
 	}
+	opts.noPrivacyMask = os.Getenv(noPrivacyMaskEnv) == "1"
 	if *frameStream {
 		if *path == "" {
 			return opts, "", errors.New("--frame-stream requires --timeline")
@@ -237,5 +239,5 @@ func (opts options) windowPrivacy(computerCommand string) windowPrivacy {
 			computerCommand = filepath.Join(computerCommand, "Contents", "MacOS", "ui-harness-mac-tools")
 		}
 	}
-	return windowPrivacy{chromePID: opts.chromePID, helperPath: computerCommand}
+	return windowPrivacy{chromePID: opts.chromePID, helperPath: computerCommand, disabled: opts.noPrivacyMask}
 }

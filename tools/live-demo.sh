@@ -2,12 +2,15 @@
 set -eu
 
 usage() {
-    printf 'Usage: %s [--timeout seconds] <output-directory>\n       PRIVACY_CHECK=1 %s\n' "$0" "$0"
+    printf 'Usage: [NO_PRIVACY_MASK=1] %s [--timeout seconds] <output-directory>\n       PRIVACY_CHECK=1 %s\n' "$0" "$0"
 }
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 if [ "${PRIVACY_CHECK:-0}" = 1 ]; then
     exec "$root/ui-harness" live --privacy-check
+fi
+if [ "${NO_PRIVACY_MASK:-0}" = 1 ]; then
+    export UIH_NO_PRIVACY_MASK=1
 fi
 
 limit=300
@@ -26,7 +29,7 @@ if [ "$#" -ne 1 ] || ! [ "$limit" -gt 0 ] 2>/dev/null; then
     exit 2
 fi
 [ "$(uname -s)" = Darwin ] || { echo "The live demo requires macOS." >&2; exit 1; }
-command -v ffmpeg >/dev/null 2>&1 || { echo "Install FFmpeg to record the masked live frames." >&2; exit 1; }
+command -v ffmpeg >/dev/null 2>&1 || { echo "Install FFmpeg to record the live frames." >&2; exit 1; }
 # Use the installed helper as configured. See docs/live.md for optional builds.
 : "${BH_COMPUTER_USE_COMMAND:?Set BH_COMPUTER_USE_COMMAND to the signed Mac Tools app}"
 chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -158,7 +161,8 @@ set -- "$chrome" "--user-data-dir=$out/chrome-profile" --no-first-run \
     --remote-debugging-address=127.0.0.1 --remote-debugging-port=0
 "$@" about:blank >"$out/chrome.log" 2>&1 &
 chrome_pid=$!
-/usr/bin/osascript -l JavaScript - "$chrome_pid" >/dev/null <<'JXA'
+if [ "${UIH_NO_PRIVACY_MASK:-0}" != 1 ]; then
+    /usr/bin/osascript -l JavaScript - "$chrome_pid" >/dev/null <<'JXA'
 ObjC.import('AppKit');
 function run(argv) {
     const chromePID = Number(argv[0]);
@@ -172,6 +176,7 @@ function run(argv) {
     }
 }
 JXA
+fi
 attempts=0
 until [ -s "$out/chrome-profile/DevToolsActivePort" ]; do
     attempts=$((attempts + 1))

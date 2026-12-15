@@ -63,6 +63,7 @@ type desktopWindow struct {
 type windowPrivacy struct {
 	chromePID  int32
 	helperPath string
+	disabled   bool
 	checked    time.Time
 	masks      []geometry
 }
@@ -96,6 +97,9 @@ func (p *windowPrivacy) describe(windows []desktopWindow, hidePIDs []int32) []pr
 }
 
 func (mac *desktop) prepareWindows(ctx context.Context) (report privacyReport, err error) {
+	if mac.privacy.disabled {
+		return privacyReport{Verdict: "WOULD STREAM", Reason: "desktop privacy preflight disabled"}, nil
+	}
 	defer func() {
 		if err != nil {
 			report.Verdict, report.Reason = "WOULD REFUSE", err.Error()
@@ -178,6 +182,9 @@ func (mac *desktop) screenWindows(ctx context.Context) ([]desktopWindow, error) 
 }
 
 func (mac *desktop) windowMasks(ctx context.Context, fresh bool) ([]geometry, error) {
+	if mac.privacy.disabled {
+		return nil, nil
+	}
 	if !fresh && time.Since(mac.privacy.checked) < time.Second {
 		return mac.privacy.masks, nil
 	}
