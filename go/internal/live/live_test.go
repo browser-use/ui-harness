@@ -571,6 +571,17 @@ func TestNoteWorkingApp(t *testing.T) {
 		t.Fatalf("open_app not recorded: lastFront=%d, want 123", got)
 	}
 
+	// open_app that never comes forward (frontmost stays == prevFront): the
+	// working app is CLEARED, so keep-front idles instead of raising the old app.
+	defer func(d time.Duration) { openFrontSettle = d }(openFrontSettle)
+	openFrontSettle = 60 * time.Millisecond
+	macMiss := newMac()
+	macMiss.lastFront.Store(999) // a stale prior target that must be cleared
+	(&session{mac: macMiss, recordFront: true}).noteWorkingApp(ctx, "open_app", true, nil, 123)
+	if got := macMiss.lastFront.Load(); got != 0 {
+		t.Fatalf("open_app miss did not clear the target: lastFront=%d, want 0", got)
+	}
+
 	// Each case below must leave lastFront untouched (0).
 	cases := []struct {
 		name    string

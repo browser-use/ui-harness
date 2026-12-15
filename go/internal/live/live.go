@@ -510,9 +510,11 @@ func (s *session) noteWorkingApp(ctx context.Context, name string, ok bool, exec
 	}
 	if openAction(name) {
 		// `open` returns before the launched app is frontmost, so the frontmost
-		// right now is still the app we left. Wait (≤2s) for it to change, then
-		// take whatever is in front; if it never changes, record that anyway.
-		deadline := time.Now().Add(2 * time.Second)
+		// right now is still the app we left. Wait for it to change to the new
+		// app, then record that. If it never comes forward in time, clear the
+		// target: keep-front then idles (an unknown target raises nothing) until
+		// the next action records one, rather than raising the old app.
+		deadline := time.Now().Add(openFrontSettle)
 		for time.Now().Before(deadline) {
 			if pid, err := s.mac.frontmost(ctx); err == nil && pid > 0 && pid != prevFront {
 				s.mac.lastFront.Store(pid)
@@ -522,11 +524,18 @@ func (s *session) noteWorkingApp(ctx context.Context, name string, ok bool, exec
 				return
 			}
 		}
+		s.mac.lastFront.Store(0)
+		return
 	}
 	if pid, err := s.mac.frontmost(ctx); err == nil && pid > 0 {
 		s.mac.lastFront.Store(pid)
 	}
 }
+
+// openFrontSettle is how long noteWorkingApp waits for a newly opened app to
+// come to the front before giving up and clearing the working app. A var so
+// tests can shorten it.
+var openFrontSettle = 2 * time.Second
 
 // openAction reports whether a tool action launches an app, which does not
 // become frontmost until after the action returns.
