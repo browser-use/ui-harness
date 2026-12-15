@@ -155,6 +155,10 @@ type launchInput struct {
 	BundleID string `json:"bundle_id,omitempty"`
 	App      string `json:"app,omitempty"`
 }
+
+type focusInput struct {
+	PID int32 `json:"pid" jsonschema:"Process ID of the running app whose window to bring to the front"`
+}
 type screenInput struct {
 	WindowID uint32 `json:"window_id" jsonschema:"Window ID from list_windows"`
 }
@@ -359,6 +363,23 @@ func (d *desktop) register(s *mcp.Server) {
 		defer C.free(unsafe.Pointer(folder))
 		if failure := C.cu_save_file(name, folder); failure != nil {
 			return status{}, errors.New(C.GoString(failure))
+		}
+		return status{true}, nil
+	})
+	add(s, "focus", "Bring a running app's window to the front (activate and raise) by process ID. A no-op while the live user has taken over input.", func(_ context.Context, in focusInput) (status, error) {
+		if in.PID < 1 {
+			return status{}, errors.New("pid must be positive")
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if err := checkAccessibility(); err != nil {
+			return status{}, err
+		}
+		if !cuLiveAllowsInput() {
+			return status{true}, nil // the user has control; leave focus alone
+		}
+		if C.cu_focus(C.int(in.PID), C.bool(false)) == 0 {
+			return status{}, fmt.Errorf("could not focus process %d", in.PID)
 		}
 		return status{true}, nil
 	})

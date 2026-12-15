@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/browser-use/ui-harness/go/internal/livewire"
@@ -33,6 +34,7 @@ type desktop struct {
 	canSave      bool
 	privacy      windowPrivacy // Used by startup and then by the frame capture worker.
 	runJXA       func(context.Context, string) ([]byte, error)
+	lastFront    atomic.Int32 // PID of the app the most recent action targeted; read by keep-front.
 }
 
 func newDesktop(ctx context.Context, mac backend, runJXA func(context.Context, string) ([]byte, error)) (*desktop, error) {
@@ -201,7 +203,23 @@ func structured(result *mcp.CallToolResult, dst any) error {
 
 type point struct{ x, y float64 }
 
+// target resolves the app a tool action should go to and records it as the
+// most recent working app, so keep-front knows which window to raise.
 func (mac *desktop) target(ctx context.Context, at *point) (int32, error) {
+	pid, err := mac.resolveTarget(ctx, at)
+	if err == nil && pid > 0 {
+		mac.lastFront.Store(pid)
+	}
+	return pid, err
+}
+
+// frontmost reads the current frontmost app PID without recording it, so a
+// keep-front poll does not overwrite the last action target.
+func (mac *desktop) frontmost(ctx context.Context) (int32, error) {
+	return mac.resolveTarget(ctx, nil)
+}
+
+func (mac *desktop) resolveTarget(ctx context.Context, at *point) (int32, error) {
 	if !mac.screenTarget {
 		if at != nil {
 			pid, err := mac.windowAt(ctx, at.x, at.y)

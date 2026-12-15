@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -138,6 +140,7 @@ func runSession(ctx context.Context, mac *desktop, opts options, control *contro
 				}
 			}
 		},
+		func() error { return s.keepFront(workersCtx) },
 	}
 	results := make(chan error, len(workers))
 	for _, worker := range workers {
@@ -428,6 +431,58 @@ func (s *session) act(ctx context.Context, batch []work) (bool, error) {
 
 func (s *session) recordDone(summary string) error {
 	return s.timeline.record(timelineEvent{Event: "done", Summary: redact(summary, s.timeline.tokens...)})
+}
+
+// keepFront re-raises the app the agent is working in so a stray window,
+// banner or app switch cannot leave the working window behind. It is off
+// unless UIH_KEEP_FRONT is set to a positive number of seconds, and it never
+// raises while the user has taken over input (the helper's focus verb is a
+// no-op then) nor when the frontmost app is already the target or our own app.
+func (s *session) keepFront(ctx context.Context) error {
+	interval := keepFrontInterval()
+	if interval <= 0 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if ok, err := s.mac.HasTool(ctx, "focus"); err != nil || !ok {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ignore := map[int32]bool{int32(os.Getpid()): true}
+	if ppid := os.Getppid(); ppid > 1 {
+		ignore[int32(ppid)] = true // the UI Harness Live app that launched us
+	}
+	for {
+		if err := waitUntil(ctx, time.Now().Add(interval)); err != nil {
+			return err
+		}
+		s.keepFrontTick(ctx, ignore)
+	}
+}
+
+func (s *session) keepFrontTick(ctx context.Context, ignore map[int32]bool) {
+	target := s.mac.lastFront.Load()
+	if target <= 0 {
+		return
+	}
+	front, err := s.mac.frontmost(ctx)
+	if err != nil || front == target || ignore[front] {
+		return
+	}
+	// Bring the working window back in front. The helper's focus verb respects
+	// live user control and no-ops if the user has taken over, so a best-effort
+	// call is safe; ignore its error (a stale helper simply has no focus verb).
+	_, _ = callMac(ctx, s.mac, "focus", map[string]any{"pid": target})
+}
+
+// keepFrontInterval reads UIH_KEEP_FRONT (seconds). Unset, non-numeric or
+// non-positive turns keep-front off.
+func keepFrontInterval() time.Duration {
+	secs, err := strconv.ParseFloat(os.Getenv("UIH_KEEP_FRONT"), 64)
+	if err != nil || secs <= 0 {
+		return 0
+	}
+	return time.Duration(secs * float64(time.Second))
 }
 
 func toolName(name string) string {

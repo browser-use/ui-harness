@@ -458,3 +458,69 @@ func TestDecodeWAV(t *testing.T) {
 		t.Fatal("accepted truncated WAV")
 	}
 }
+
+func TestKeepFrontInterval(t *testing.T) {
+	cases := map[string]time.Duration{
+		"":    0,
+		"0":   0,
+		"-1":  0,
+		"x":   0,
+		"5":   5 * time.Second,
+		"0.5": 500 * time.Millisecond,
+	}
+	for env, want := range cases {
+		t.Setenv("UIH_KEEP_FRONT", env)
+		if got := keepFrontInterval(); got != want {
+			t.Errorf("UIH_KEEP_FRONT=%q -> %v, want %v", env, got, want)
+		}
+	}
+}
+
+func TestKeepFront(t *testing.T) {
+	backend := &fakeMac{}
+	mac, err := newDesktop(t.Context(), backend, func(context.Context, string) ([]byte, error) {
+		return nil, fmt.Errorf("no AppKit in test")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{mac: mac}
+	ctx := t.Context()
+	none := map[int32]bool{}
+
+	focusCalls := func() []string {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		var out []string
+		for _, a := range backend.actions {
+			if strings.HasPrefix(a, "focus ") {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+
+	// No recorded target yet: nothing to raise.
+	s.keepFrontTick(ctx, none)
+	if n := len(focusCalls()); n != 0 {
+		t.Fatalf("focus called with no target: %d", n)
+	}
+	// Target already frontmost (screen_target returns pid 123): no raise.
+	mac.lastFront.Store(123)
+	s.keepFrontTick(ctx, none)
+	if n := len(focusCalls()); n != 0 {
+		t.Fatalf("focus called when already frontmost: %d", n)
+	}
+	// Frontmost (123) is in the ignore set (e.g. our own app): no raise.
+	mac.lastFront.Store(456)
+	s.keepFrontTick(ctx, map[int32]bool{123: true})
+	if n := len(focusCalls()); n != 0 {
+		t.Fatalf("focus called when the frontmost app is ignored: %d", n)
+	}
+	// A different, non-ignored app is in front: raise the working app.
+	s.keepFrontTick(ctx, none)
+	calls := focusCalls()
+	if len(calls) != 1 || !strings.Contains(calls[0], `"pid":456`) {
+		t.Fatalf("want one focus for pid 456, got %v", calls)
+	}
+}
