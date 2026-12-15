@@ -16,7 +16,7 @@ type controls struct {
 }
 
 func run(ctx context.Context, mac *desktop, opts options, stderr io.Writer) error {
-	if err := mac.prepareWindows(ctx); err != nil {
+	if _, err := mac.prepareWindows(ctx); err != nil {
 		return err
 	}
 	if !mac.liveControls {

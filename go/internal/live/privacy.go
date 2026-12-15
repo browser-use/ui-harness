@@ -65,51 +65,93 @@ type windowPrivacy struct {
 	masks      []geometry
 }
 
-func (mac *desktop) prepareWindows(ctx context.Context) error {
+type privacyWindow struct {
+	Owner       string   `json:"owner"`
+	Layer       int      `json:"layer"`
+	Bounds      geometry `json:"bounds"`
+	AllowListed bool     `json:"allow_listed"`
+	WouldHide   bool     `json:"would_hide"`
+	WouldMask   bool     `json:"would_mask"`
+}
+
+type privacyReport struct {
+	Windows   []privacyWindow `json:"windows"`
+	AfterHide []privacyWindow `json:"after_hide,omitempty"`
+	Verdict   string          `json:"verdict"`
+	Reason    string          `json:"reason"`
+}
+
+func (p *windowPrivacy) describe(windows []desktopWindow, hidePIDs []int32) []privacyWindow {
+	result := make([]privacyWindow, 0, len(windows))
+	for _, w := range windows {
+		action := p.action(w)
+		result = append(result, privacyWindow{
+			Owner: w.Owner, Layer: *w.Layer, Bounds: *w.Bounds, AllowListed: action == allowWindow,
+			WouldHide: slices.Contains(hidePIDs, w.PID), WouldMask: action == maskWindow,
+		})
+	}
+	return result
+}
+
+func (mac *desktop) prepareWindows(ctx context.Context) (report privacyReport, err error) {
+	defer func() {
+		if err != nil {
+			report.Verdict, report.Reason = "WOULD REFUSE", err.Error()
+		} else {
+			report.Verdict, report.Reason = "WOULD STREAM", "on-screen window privacy preflight passed"
+		}
+	}()
 	windows, err := mac.screenWindows(ctx)
 	if err != nil {
-		return err
+		report.Windows = []privacyWindow{}
+		return report, err
 	}
+	var pids []int32
 	if blocked, _ := mac.privacy.classify(windows); len(blocked) != 0 && !slices.ContainsFunc(blocked, passwordManagerWindow) {
-		pids := make([]int32, 0, len(blocked))
 		for _, w := range blocked {
 			if w.PID > 0 && !slices.Contains(pids, w.PID) {
 				pids = append(pids, w.PID)
 			}
 		}
-		if len(pids) > 0 {
-			encoded, _ := json.Marshal(pids) //nolint:errchkjson // A slice of PIDs always encodes.
-			hide, cancel := context.WithTimeout(ctx, 3*time.Second)
-			_, _ = mac.runJXA(hide, "const pids = "+string(encoded)+`;
+	}
+	report.Windows = mac.privacy.describe(windows, pids)
+	if len(pids) > 0 {
+		encoded, _ := json.Marshal(pids) //nolint:errchkjson // A slice of PIDs always encodes.
+		hide, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, _ = mac.runJXA(hide, "const pids = "+string(encoded)+`;
 ObjC.import('AppKit');
 for (const pid of pids) {
     const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
     if (app && !app.isNil() && app.processIdentifier === pid) app.hide;
 }`)
-			cancel()
-			poll, stop := context.WithTimeout(ctx, 2*time.Second)
-			defer stop()
-			for waitUntil(poll, time.Now().Add(100*time.Millisecond)) == nil {
-				current, err := mac.screenWindows(poll)
-				if poll.Err() != nil {
-					break
-				}
-				if err != nil {
-					return err
-				}
-				windows = current
-				blocked, _ := mac.privacy.classify(windows)
-				if len(blocked) == 0 || slices.ContainsFunc(blocked, passwordManagerWindow) {
-					break
-				}
+		cancel()
+		poll, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		var current []desktopWindow
+		for waitUntil(poll, time.Now().Add(100*time.Millisecond)) == nil {
+			sample, err := mac.screenWindows(poll)
+			if poll.Err() != nil {
+				break
 			}
+			if err != nil {
+				return report, err
+			}
+			current = sample
+			blocked, _ := mac.privacy.classify(current)
+			if len(blocked) == 0 || slices.ContainsFunc(blocked, passwordManagerWindow) {
+				break
+			}
+		}
+		if current != nil {
+			windows = current
+			report.AfterHide = mac.privacy.describe(windows, nil)
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return report, err
 	}
 	_, err = mac.privacy.remember(windows)
-	return err
+	return report, err
 }
 
 func (mac *desktop) screenWindows(ctx context.Context) ([]desktopWindow, error) {
@@ -166,30 +208,49 @@ func (p *windowPrivacy) remember(windows []desktopWindow) ([]geometry, error) {
 
 func (p *windowPrivacy) classify(windows []desktopWindow) (blocked []desktopWindow, masks []geometry) {
 	for _, w := range windows {
-		if passwordManagerWindow(w) {
+		switch p.action(w) {
+		case blockWindow:
 			blocked = append(blocked, w)
-			continue
-		}
-		if w.Bounds.Width == 0 || w.Bounds.Height == 0 {
-			continue
-		}
-		switch w.Owner {
-		case "Finder", "Dock", "Window Server", "WindowServer", "Control Center", "SystemUIServer", "Spotlight", "TextEdit":
-			continue
-		case "NotificationCenter", "Notification Center":
+		case maskWindow:
 			masks = append(masks, *w.Bounds)
-		default:
-			if w.Helper || (w.Owner == "Google Chrome" && p.chromePID > 0 && w.PID == p.chromePID) {
-				continue
-			}
-			if *w.Layer == 0 {
-				blocked = append(blocked, w)
-			} else {
-				masks = append(masks, *w.Bounds)
-			}
 		}
 	}
 	return blocked, masks
+}
+
+type windowAction int
+
+const (
+	ignoreWindow windowAction = iota
+	allowWindow
+	maskWindow
+	blockWindow
+)
+
+func (p *windowPrivacy) action(w desktopWindow) windowAction {
+	if passwordManagerWindow(w) {
+		return blockWindow
+	}
+	switch w.Owner {
+	case "Finder", "Dock", "Window Server", "WindowServer", "Control Center", "SystemUIServer", "Spotlight", "TextEdit":
+		return allowWindow
+	case "NotificationCenter", "Notification Center":
+		if w.Bounds.Width == 0 || w.Bounds.Height == 0 {
+			return ignoreWindow
+		}
+		return maskWindow
+	default:
+		if w.Helper || (w.Owner == "Google Chrome" && p.chromePID > 0 && w.PID == p.chromePID) {
+			return allowWindow
+		}
+	}
+	if w.Bounds.Width == 0 || w.Bounds.Height == 0 {
+		return ignoreWindow
+	}
+	if *w.Layer == 0 {
+		return blockWindow
+	}
+	return maskWindow
 }
 
 func passwordManagerWindow(w desktopWindow) bool {

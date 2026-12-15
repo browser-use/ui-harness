@@ -35,6 +35,18 @@ func CLI(args []string, computerCommand string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if opts.privacyCheck {
+		mac := &desktop{privacy: opts.windowPrivacy(computerCommand), runJXA: osascript}
+		report, err := mac.prepareWindows(ctx)
+		if writeErr := json.NewEncoder(os.Stdout).Encode(report); writeErr != nil {
+			fmt.Fprintln(os.Stderr, writeErr)
+			return 1
+		}
+		if err != nil {
+			return 1
+		}
+		return 0
+	}
 	if err := start(ctx, opts, path, computerCommand); err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, redact(err.Error(), opts.token, opts.proxyToken))
 		return 1
@@ -71,6 +83,7 @@ func parse(args []string) (options, string, error) {
 	flags := flag.NewFlagSet("ui-harness live", flag.ContinueOnError)
 	relay := flags.String("relay-url", os.Getenv(livewire.URLenv), "relay base URL")
 	initial := flags.String("speak", "", "synthesize and stream an initial request")
+	flags.BoolVar(&opts.privacyCheck, "privacy-check", false, "run the desktop privacy preflight and print its JSON report")
 	flags.BoolVar(&opts.mic, "mic", false, "stream the default microphone")
 	flags.BoolVar(&opts.voice, "voice", false, "play spoken model replies")
 	frameStream := flags.Bool("frame-stream", false, "write the shared JPEG frames to stdout (requires --timeline)")
@@ -96,6 +109,10 @@ func parse(args []string) (options, string, error) {
 	if flags.NArg() != 0 || (opts.text != "" && *initial != "") {
 		return opts, "", errors.New("use --speak or --text for the initial request")
 	}
+	if opts.privacyCheck {
+		err := opts.parseBrowser()
+		return opts, "", err
+	}
 	if *frameStream {
 		if *path == "" {
 			return opts, "", errors.New("--frame-stream requires --timeline")
@@ -119,21 +136,28 @@ func parse(args []string) (options, string, error) {
 	if err != nil {
 		return opts, "", err
 	}
+	if err := opts.parseBrowser(); err != nil {
+		return opts, "", err
+	}
+	opts.url, err = endpoint(*relay)
+	return opts, *path, err
+}
+
+func (opts *options) parseBrowser() error {
 	if command := os.Getenv("UIH_LIVE_BROWSER"); command != "" {
 		if err := json.Unmarshal([]byte(command), &opts.browser); err != nil || len(opts.browser) == 0 ||
 			!filepath.IsAbs(opts.browser[0]) {
-			return opts, "", errors.New("UIH_LIVE_BROWSER must be a JSON argument array with an absolute executable path")
+			return errors.New("UIH_LIVE_BROWSER must be a JSON argument array with an absolute executable path")
 		}
 	}
 	if pid := os.Getenv("UIH_LIVE_BROWSER_PID"); pid != "" {
 		value, err := strconv.ParseInt(pid, 10, 32)
 		if err != nil || value <= 0 || len(opts.browser) == 0 {
-			return opts, "", errors.New("UIH_LIVE_BROWSER_PID requires a positive Chrome PID and UIH_LIVE_BROWSER")
+			return errors.New("UIH_LIVE_BROWSER_PID requires a positive Chrome PID and UIH_LIVE_BROWSER")
 		}
 		opts.chromePID = int32(value)
 	}
-	opts.url, err = endpoint(*relay)
-	return opts, *path, err
+	return nil
 }
 
 // Convert the two arguments accepted by --speak-at into a single flag value.
@@ -193,11 +217,7 @@ func start(ctx context.Context, opts options, path, computerCommand string) erro
 	if err != nil {
 		return err
 	}
-	mac.privacy.chromePID = opts.chromePID
-	mac.privacy.helperPath = filepath.Clean(computerCommand)
-	if strings.HasSuffix(mac.privacy.helperPath, ".app") {
-		mac.privacy.helperPath = filepath.Join(mac.privacy.helperPath, "Contents", "MacOS", "ui-harness-mac-tools")
-	}
+	mac.privacy = opts.windowPrivacy(computerCommand)
 	opts.timeline = os.Stdout
 	if path != "" {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // Operator-selected timeline file.
@@ -208,4 +228,14 @@ func start(ctx context.Context, opts options, path, computerCommand string) erro
 		opts.timeline = file
 	}
 	return run(ctx, mac, opts, os.Stderr)
+}
+
+func (opts options) windowPrivacy(computerCommand string) windowPrivacy {
+	if computerCommand != "" {
+		computerCommand = filepath.Clean(computerCommand)
+		if strings.HasSuffix(computerCommand, ".app") {
+			computerCommand = filepath.Join(computerCommand, "Contents", "MacOS", "ui-harness-mac-tools")
+		}
+	}
+	return windowPrivacy{chromePID: opts.chromePID, helperPath: computerCommand}
 }

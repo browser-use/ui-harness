@@ -3,6 +3,7 @@ package live
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -11,10 +12,25 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/browser-use/ui-harness/go/internal/livewire"
 )
 
 const finderWindow = `{"owner":"Finder","pid":12,"layer":0,"bounds":{"width_points":100,"height_points":100}}`
 const finderWindows = `[` + finderWindow + `]`
+
+func TestPrivacyCheckFlags(t *testing.T) {
+	t.Setenv(livewire.TokenEnv, "")
+	t.Setenv(livewire.URLenv, "")
+	t.Setenv(proxyTokenFileEnv, "missing-proxy-token")
+	t.Setenv("UIH_LIVE_BROWSER", `["/path/to/Google Chrome"]`)
+	t.Setenv("UIH_LIVE_BROWSER_PID", "42")
+	opts, path, err := parse([]string{"--privacy-check"})
+	if err != nil || path != "" || !opts.privacyCheck || opts.chromePID != 42 {
+		t.Fatalf("privacy-check flags: report mode %v, Chrome PID %d, timeline %q, error %v",
+			opts.privacyCheck, opts.chromePID, path, err)
+	}
+}
 
 func TestPrivacyStartup(t *testing.T) {
 	const trusted = `
@@ -53,13 +69,26 @@ func TestPrivacyStartup(t *testing.T) {
 					return nil, fmt.Errorf("unexpected query")
 				}
 			}
-			err := mac.prepareWindows(t.Context())
+			report, err := mac.prepareWindows(t.Context())
 			if tc.wantErr == "" {
-				if err != nil || len(mac.privacy.masks) != 1 {
-					t.Fatalf("startup: masks %v, error %v", mac.privacy.masks, err)
+				if err != nil || len(mac.privacy.masks) != 1 || report.Verdict != "WOULD STREAM" || len(report.AfterHide) != 4 {
+					t.Fatalf("startup: report %+v, masks %v, error %v", report, mac.privacy.masks, err)
 				}
-			} else if err == nil || err.Error() != "live screen sharing blocked by on-screen windows owned by "+tc.wantErr {
-				t.Fatalf("startup: %v", err)
+			} else if err == nil || report.Verdict != "WOULD REFUSE" || len(report.AfterHide) != 6 ||
+				report.Reason != "live screen sharing blocked by on-screen windows owned by "+tc.wantErr ||
+				report.Reason != err.Error() {
+				t.Fatalf("startup: report %+v, error %v", report, err)
+			}
+			initial := report.Windows
+			if len(initial) != 6 || !initial[0].AllowListed || !initial[1].AllowListed || !initial[2].AllowListed ||
+				initial[3].AllowListed || !initial[3].WouldMask || initial[4].AllowListed || !initial[4].WouldHide ||
+				initial[5].Owner != "Password Manager" || !initial[5].WouldHide || initial[5].WouldMask {
+				t.Fatalf("initial report: %+v", initial)
+			}
+			data, err := json.Marshal(report)
+			if err != nil || bytes.Contains(data, []byte("private document")) || bytes.Contains(data, []byte(`"pid"`)) ||
+				bytes.Contains(data, []byte(`"title"`)) {
+				t.Fatalf("JSON report: %s, error %v", data, err)
 			}
 			if queries < 3 || hides != 1 {
 				t.Fatalf("queries %d, hide attempts %d", queries, hides)
@@ -96,7 +125,7 @@ func TestPrivacyFrameMasks(t *testing.T) {
 				snapshots = snapshots[1:]
 				return []byte(data), nil
 			}
-			if err := mac.prepareWindows(t.Context()); err != nil {
+			if _, err := mac.prepareWindows(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			for i := range 2 {
@@ -143,12 +172,18 @@ func TestPrivacyWindowListShapes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mac := &desktop{runJXA: func(context.Context, string) ([]byte, error) { return []byte(tc.data), nil }}
-			err := mac.prepareWindows(t.Context())
-			if tc.refuse && (err == nil || !strings.Contains(err.Error(), "could not verify on-screen window")) {
-				t.Fatalf("preflight should refuse %q, got %v", tc.data, err)
+			report, err := mac.prepareWindows(t.Context())
+			if tc.refuse {
+				if err == nil || report.Verdict != "WOULD REFUSE" || report.Windows == nil || len(report.Windows) != 0 ||
+					!strings.Contains(report.Reason, "could not verify on-screen window") {
+					t.Fatalf("preflight should refuse %q, got %+v, %v", tc.data, report, err)
+				}
+				return
 			}
-			if !tc.refuse && err != nil {
-				t.Fatalf("preflight should accept %q, got %v", tc.data, err)
+			want := privacyWindow{Owner: "Finder", Layer: 0, Bounds: geometry{Width: 100, Height: 100}, AllowListed: true}
+			if err != nil || report.Verdict != "WOULD STREAM" || report.Reason == "" || len(report.AfterHide) != 0 ||
+				len(report.Windows) != 1 || report.Windows[0] != want {
+				t.Fatalf("preflight should accept %q, got %+v, %v", tc.data, report, err)
 			}
 		})
 	}
@@ -166,8 +201,16 @@ func TestPrivacyRefusesPasswordManagers(t *testing.T) {
 		}
 		return []byte(passwords), nil
 	}}
-	if err := mac.prepareWindows(t.Context()); err == nil || err.Error() != want {
-		t.Fatalf("preflight: %v", err)
+	report, err := mac.prepareWindows(t.Context())
+	if err == nil || err.Error() != want || report.Verdict != "WOULD REFUSE" || report.Reason != want ||
+		len(report.AfterHide) != 0 || len(report.Windows) != 3 || report.Windows[0].Owner != "1Password" ||
+		report.Windows[0].Layer != 3 {
+		t.Fatalf("preflight: %+v, %v", report, err)
+	}
+	for _, w := range report.Windows {
+		if w.AllowListed || w.WouldHide || w.WouldMask {
+			t.Fatalf("deny-listed window: %+v", w)
+		}
 	}
 	if data, _, err := mac.capture(t.Context()); data != nil || err == nil || err.Error() != want {
 		t.Fatalf("capture: got %d bytes, error %v", len(data), err)

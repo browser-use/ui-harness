@@ -21,7 +21,7 @@ type options struct {
 	timeline, frameStream        io.Writer
 	browser                      []string
 	chromePID                    int32
-	mic, voice                   bool
+	mic, voice, privacyCheck     bool
 }
 
 type timeline struct {

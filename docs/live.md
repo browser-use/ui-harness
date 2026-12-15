@@ -66,6 +66,8 @@ The model can call `draw_highlight(x, y, w, h, label)` with pixel coordinates fr
 
 The timeline records request endings, the first model call, tool latencies, and the final summary. It goes to stdout unless `--timeline` specifies a file. Relay logs are private JSONL files in `~/relay-logs` with timings, byte counts, and tool arguments. They omit the media and bearer token.
 
+Run `ui-harness live --privacy-check` in the logged-in macOS desktop session to run the privacy preflight by itself. It can hide apps as part of the check. It prints a JSON report to stdout with the initial window inventory, the final inventory if observed after hiding, and a verdict with its reason. The report includes owners, layers, bounds, allow-list decisions, hide targets, and mask candidates. The command exits with status 1 on `WOULD REFUSE`. It uses any configured Chrome PID from a browser already running and needs no relay or model credentials. It captures no frames and starts no browser.
+
 ## Fish demo on the Mac
 
 Run from a checkout in the logged-in desktop session with Python 3, FFmpeg, and Google Chrome in `/Applications`. The demo uses the installed Mac Tools app’s Accessibility and Screen Recording grants through `BH_COMPUTER_USE_COMMAND`. Set `UIH_MODEL_TOKEN_FILE` or `UIH_MODEL_KEY_FILE` for a direct connection, or configure the integration as above. The demo asks TextEdit to quit normally and stops if it is still open after 10 seconds. Resolve any save prompts and rerun the demo. After TextEdit quits, the demo deletes `~/Desktop/fish.html` and hides regular apps other than Finder and the Chrome process it starts.
@@ -74,6 +76,8 @@ Run from a checkout in the logged-in desktop session with Python 3, FFmpeg, and 
 tools/live-demo.sh --timeout 180 ~/fish-demo
 tools/live-check.sh ~/fish-demo
 ```
+
+Run `PRIVACY_CHECK=1 tools/live-demo.sh` to print the privacy report before any demo setup.
 
 By default the demo starts a local relay with a fresh loopback token. To use an existing relay, set `UIH_RELAY_URL` and `UIH_RELAY_TOKEN`, plus `UIH_PROXY_TOKEN_FILE` for a relay behind the exe.dev proxy. FFmpeg packs the same masked JPEGs sent to the relay into `screen.mov` at one frame per second. The movie plays at a fixed cadence and uses the Mac Tools capture, so FFmpeg and the terminal need no Screen Recording access. The output directory also contains `timeline.jsonl`, `observations.jsonl`, and diagnostics for the recorder and any local relay. The second request starts 12 seconds into the live session. The `--timeout` default is 180 seconds and limits the live command, including its startup.
 

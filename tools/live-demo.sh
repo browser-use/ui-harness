@@ -2,8 +2,13 @@
 set -eu
 
 usage() {
-    printf 'Usage: %s [--timeout seconds] <output-directory>\n' "$0"
+    printf 'Usage: %s [--timeout seconds] <output-directory>\n       PRIVACY_CHECK=1 %s\n' "$0" "$0"
 }
+
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+if [ "${PRIVACY_CHECK:-0}" = 1 ]; then
+    exec "$root/ui-harness" live --privacy-check
+fi
 
 limit=180
 case ${1:-} in
@@ -27,7 +32,6 @@ command -v ffmpeg >/dev/null 2>&1 || { echo "Install FFmpeg to record the masked
 chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 [ -x "$chrome" ] || { echo "Install Google Chrome in /Applications." >&2; exit 1; }
 
-root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 case $1 in
     /*) out=$1 ;;
     *) out=./$1 ;;
