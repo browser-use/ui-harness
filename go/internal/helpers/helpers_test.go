@@ -125,6 +125,21 @@ func TestGotoURLDomainSkills(t *testing.T) {
 	}
 }
 
+// Chrome answers Page.navigate only once the page commits, so a slow server
+// must not fail the call while the navigation goes on.
+func TestGotoURLWaitsForCommit(t *testing.T) {
+	h, _ := newFake(t, nil)
+	var got time.Duration
+	send := h.Send
+	h.Send = func(req M, timeout time.Duration) (M, error) { got = timeout; return send(req, timeout) }
+	if _, err := h.GotoURL("https://example.com/"); err != nil {
+		t.Fatal(err)
+	}
+	if got != navigateTimeout {
+		t.Fatalf("Page.navigate timeout %v, want %v", got, navigateTimeout)
+	}
+}
+
 func TestPageInfoJSException(t *testing.T) {
 	h, _ := newFake(t, func(req M) (M, error) {
 		if req["meta"] == "pending_dialog" {

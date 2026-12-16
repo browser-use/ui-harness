@@ -37,6 +37,7 @@ import (
 
 const (
 	callTimeout           = 5 * time.Second
+	navigateTimeout       = 30 * time.Second // Chrome answers Page.navigate only once the page commits
 	screenshotTimeout     = 10 * time.Second
 	fullScreenshotTimeout = 60 * time.Second // long pages take several seconds to capture
 	wheelTimeout          = 3 * time.Second
@@ -400,7 +401,7 @@ func (h *H) GotoURL(url string) (M, error) { return h.gotoOn(url, "") }
 
 // gotoOn navigates session ("" is the attached or pinned tab).
 func (h *H) gotoOn(url, session string) (M, error) {
-	r, err := h.CDP("Page.navigate", M{"url": url}, session)
+	r, err := h.cdpTimeout("Page.navigate", M{"url": url}, session, navigateTimeout)
 	if err != nil || os.Getenv("BH_DOMAIN_SKILLS") != "1" {
 		return r, err
 	}
