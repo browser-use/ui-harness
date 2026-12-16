@@ -16,3 +16,13 @@ jobs:
       - run: sh tools/standalone-check.sh
         env:
           STANDALONE_PATTERN: ${{ vars.STANDALONE_PATTERN }}
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      # ubuntu-latest ships google-chrome, so the real-browser tests in internal/e2e run here.
+      - run: sh go/tools/test.sh
