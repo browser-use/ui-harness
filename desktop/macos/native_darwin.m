@@ -2,6 +2,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import "native.h"
+#include <math.h>
 #include <unistd.h>
 
 static NSMutableArray *elements;
@@ -211,6 +212,56 @@ static int pair(CGEventRef down, CGEventRef up, int pid, uint32_t milliseconds) 
     return 1;
 }
 
+// Mouse events posted at the HID tap move the user's real pointer to the
+// target. Actions save where it was and put it back afterwards, unless the
+// user has moved it themselves in the meantime, so agent clicks, drags and
+// scrolls do not steal the pointer from wherever the user parked it. A user
+// move between two posted events would be masked by the next event warping
+// the pointer back to the target, so multi-event actions check between
+// events (pointerAt) and remember it; the final check alone cannot tell.
+static CGPoint pointerLocation(void) {
+    CGEventRef event = CGEventCreate(NULL);
+    CGPoint point = event ? CGEventGetLocation(event) : CGPointZero;
+    if (event) CFRelease(event);
+    return point;
+}
+
+static BOOL nearPoint(CGPoint a, CGPoint b) {
+    return fabs(a.x - b.x) <= 1 && fabs(a.y - b.y) <= 1;
+}
+
+// pointerAt reports whether the pointer is where the last posted event left
+// it, waiting briefly for that event to take effect: CGEventPost is
+// asynchronous, so an immediate read can still show the old position. The
+// wait only runs while the pointer is somewhere unexpected, and callers stop
+// checking once the user has moved it, so it costs at most 20ms per action.
+static BOOL pointerAt(CGPoint expected) {
+    for (int i = 0;; i++) {
+        if (nearPoint(pointerLocation(), expected)) return YES;
+        if (i == 20) return NO;
+        usleep(1000);
+    }
+}
+
+static void restorePointer(CGPoint saved, CGPoint leftAt, BOOL userMoved) {
+    if (userMoved || nearPoint(saved, leftAt)) return;
+    // The final event may not have landed yet, leaving the pointer still at
+    // saved; wait for it as in pointerAt, but bail out at once if the user
+    // has taken the pointer somewhere else, and give up if it never moves
+    // (the action did not relocate it, so there is nothing to restore).
+    for (int i = 0;; i++) {
+        CGPoint now = pointerLocation();
+        if (nearPoint(now, leftAt)) break;
+        if (!nearPoint(now, saved) || i == 20) return;
+        usleep(1000);
+    }
+    CGWarpMouseCursorPosition(saved);
+    // Deliberately no CGAssociateMouseAndMouseCursorPosition(true): warping
+    // does not dissociate the mouse and cursor, there is no API to read the
+    // prior association state, and forcing it would break an app that
+    // intentionally dissociated them (e.g. pointer lock).
+}
+
 static BOOL pointBelongsToProcess(int pid, double x, double y) {
     AXUIElementRef system = AXUIElementCreateSystemWide();
     AXUIElementRef element = NULL;
@@ -248,6 +299,8 @@ int cu_options_click(int pid, uint32_t windowID, double x, double y, int button,
     CGMouseButton mouse = button == 2 ? kCGMouseButtonCenter : (button == 1 ? kCGMouseButtonRight : kCGMouseButtonLeft);
     CGEventType downType = button == 2 ? kCGEventOtherMouseDown : (button == 1 ? kCGEventRightMouseDown : kCGEventLeftMouseDown);
     CGEventType upType = button == 2 ? kCGEventOtherMouseUp : (button == 1 ? kCGEventRightMouseUp : kCGEventLeftMouseUp);
+    CGPoint saved = pointerLocation();
+    BOOL userMoved = NO;
     for (int i = 1; i <= count; i++) {
         CGEventRef down = CGEventCreateMouseEvent(NULL, downType, point, mouse);
         CGEventRef up = CGEventCreateMouseEvent(NULL, upType, point, mouse);
@@ -255,9 +308,26 @@ int cu_options_click(int pid, uint32_t windowID, double x, double y, int button,
         if (up) CGEventSetIntegerValueField(up, kCGMouseEventClickState, i);
         if (down) CGEventSetFlags(down, flags);
         if (up) CGEventSetFlags(up, flags);
-        if (!pair(down, up, 0, milliseconds)) return 0;
-        if (i < count) usleep(40000);
+        if (!down || !up) {
+            if (down) CFRelease(down);
+            if (up) CFRelease(up);
+            restorePointer(saved, point, userMoved);
+            return 0;
+        }
+        CGEventPost(kCGHIDEventTap, down);
+        CFRelease(down);
+        if (milliseconds) {
+            usleep(milliseconds * 1000);
+            if (!userMoved && !pointerAt(point)) userMoved = YES;
+        }
+        CGEventPost(kCGHIDEventTap, up);
+        CFRelease(up);
+        if (i < count) {
+            usleep(40000);
+            if (!userMoved && !pointerAt(point)) userMoved = YES;
+        }
     }
+    restorePointer(saved, point, userMoved);
     return 1;
 }
 
@@ -269,9 +339,11 @@ int cu_scroll_units(int pid, double x, double y, int dx, int dy, int pixels) {
     if (!pointBelongsToProcess(pid, x, y)) return -1;
     CGEventRef event = CGEventCreateScrollWheelEvent(NULL, pixels ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 2, dy, dx);
     if (!event) return 0;
+    CGPoint saved = pointerLocation();
     CGEventSetLocation(event, CGPointMake(x, y));
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
+    restorePointer(saved, CGPointMake(x, y), NO);
     return 1;
 }
 
@@ -294,11 +366,15 @@ int cu_drag(int pid, double x, double y, double endX, double endY) {
             return 0;
         }
     }
+    CGPoint saved = pointerLocation();
+    BOOL userMoved = NO;
     for (int i = 0; i < 4; i++) {
+        if (i > 0 && !userMoved && !pointerAt(points[i - 1])) userMoved = YES;
         CGEventPost(kCGHIDEventTap, events[i]);
         CFRelease(events[i]);
         if (i < 3) usleep(20000);
     }
+    restorePointer(saved, to, userMoved);
     return 1;
 }
 
@@ -306,27 +382,37 @@ int cu_drag(int pid, double x, double y, double endX, double endY) {
 // cursor's own timing so the item moves with it and drops as it arrives.
 int cu_drag_glide(int pid, double x, double y, double endX, double endY) {
     if (!pointBelongsToProcess(pid, x, y) || !pointBelongsToProcess(pid, endX, endY)) return -1;
-    CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointMake(x, y), kCGMouseButtonLeft);
+    CGPoint saved = pointerLocation();
+    BOOL userMoved = NO;
+    CGPoint leftAt = CGPointMake(x, y);
+    CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, leftAt, kCGMouseButtonLeft);
     if (!down) return 0;
     CGEventPost(kCGHIDEventTap, down);
     CFRelease(down);
     cu_cursor_slide(endX, endY);
     for (int frame = 1;; frame++) {
         usleep(16667);
+        if (!userMoved && !pointerAt(leftAt)) userMoved = YES;
         double p = cu_cursor_progress(frame / 60.0);
-        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged,
-                                                  CGPointMake(x + (endX - x) * p, y + (endY - y) * p), kCGMouseButtonLeft);
+        CGPoint next = CGPointMake(x + (endX - x) * p, y + (endY - y) * p);
+        CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, next, kCGMouseButtonLeft);
         if (drag) {
             CGEventPost(kCGHIDEventTap, drag);
             CFRelease(drag);
+            leftAt = next;
         }
         if (p >= 1) break;
     }
     usleep(20000);
+    if (!userMoved && !pointerAt(leftAt)) userMoved = YES;
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointMake(endX, endY), kCGMouseButtonLeft);
-    if (!up) return 0;
+    if (!up) {
+        restorePointer(saved, leftAt, userMoved);
+        return 0;
+    }
     CGEventPost(kCGHIDEventTap, up);
     CFRelease(up);
+    restorePointer(saved, CGPointMake(endX, endY), userMoved);
     return 1;
 }
 
