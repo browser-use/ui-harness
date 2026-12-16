@@ -22,7 +22,8 @@ if [ -z "${BH_TEST_CDP_URL:-}" ] && [ "${CI:-}" = true ]; then
 		trap 'exit 143' TERM
 		export BH_TEST_CDP_URL="http://127.0.0.1:$port"
 	else
-		echo "no Chrome found: skipping real-browser tests" >&2
+		echo "no Chrome found: CI must run the real-browser tests" >&2
+		exit 1
 	fi
 elif [ -z "${BH_TEST_CDP_URL:-}" ]; then
 	echo "BH_TEST_CDP_URL not set: skipping real-browser tests" >&2
