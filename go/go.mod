@@ -3,12 +3,12 @@ module github.com/browser-use/ui-harness/go
 go 1.26.11
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/dop251/goja v0.0.0-20261031103838-cf2ff0ec0b31
-	github.com/modelcontextprotocol/go-sdk v1.9.0
-	golang.org/x/image v0.48.0
-	golang.org/x/sys v0.50.0
-	golang.org/x/term v0.48.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
+	golang.org/x/image v0.49.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -21,6 +21,6 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )
